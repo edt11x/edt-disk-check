@@ -1,0 +1,561 @@
+//! Destructive test + rebuild pipeline.
+//!
+//! Mirrors the manual workflow: unmount, counterfeit-capacity probe, optional
+//! full surface test, wipe signatures, fresh MBR partition table + one
+//! partition, format (exFAT or FAT32), then an end-to-end f3write/f3read verify
+//! through the real filesystem. Every privileged step goes through `pkexec`.
+//!
+//! This function assumes the caller has already confirmed the device is USB and
+//! non-system and has collected the user's multi-step acknowledgement, but we
+//! re-assert eligibility here as a final defensive guard.
+
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use crate::model::{Device, FsKind, OpOutcome, RebuildOptions};
+use crate::privileged::{self, RunResult};
+
+use super::OpContext;
+
+pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome {
+    // Final defensive safety guard - never operate on a system/non-USB disk.
+    if !device.is_eligible() {
+        let reason = device.block_reason().unwrap_or_else(|| "ineligible device".to_string());
+        ctx.error(format!("Refusing destructive rebuild: {reason}"));
+        return fail("Blocked by safety guard.");
+    }
+
+    ctx.warn(format!(
+        "DESTRUCTIVE rebuild starting on {} ({}) - all data will be erased.",
+        device.path, device.size
+    ));
+    ctx.info("Each step will request authentication via polkit.");
+
+    // 1. Unmount every mounted partition.
+    ctx.progress(0.02, "Unmounting");
+    if !unmount_all(ctx, device) {
+        return fail("Could not unmount all partitions; aborting before any destructive step.");
+    }
+    if ctx.is_cancelled() {
+        return cancelled(ctx);
+    }
+
+    // 2. Counterfeit-capacity probe (destructive).
+    ctx.progress(0.08, "Probing capacity");
+    match f3probe(ctx, device) {
+        ProbeResult::Fake => {
+            ctx.error(
+                "f3probe reports this drive is FAKE/counterfeit. Halting - do not trust it with data.",
+            );
+            return fail("Counterfeit flash detected by f3probe.");
+        }
+        ProbeResult::Failed => return fail("f3probe failed; aborting."),
+        ProbeResult::Cancelled => return cancelled(ctx),
+        ProbeResult::Real => {}
+    }
+
+    // 3. Optional full surface test (destructive, slow).
+    if opts.surface_test {
+        ctx.progress(0.15, "Surface test");
+        if !surface_test(ctx, device, opts.surface_full_patterns) {
+            if ctx.is_cancelled() {
+                return cancelled(ctx);
+            }
+            return fail("Surface test found errors or failed; not formatting a bad drive.");
+        }
+    } else {
+        ctx.info("Skipping multi-pass badblocks surface test (f3write/f3read will exercise every cell once).");
+    }
+    if ctx.is_cancelled() {
+        return cancelled(ctx);
+    }
+
+    // 4. Wipe old signatures.
+    ctx.progress(0.55, "Wiping signatures");
+    if !step(ctx, "wipefs", &["-a".into(), device.path.clone()], "wipefs") {
+        return fail("wipefs failed.");
+    }
+
+    // 5. New MBR partition table + single partition.
+    ctx.progress(0.6, "Partitioning");
+    if !step(
+        ctx,
+        "parted",
+        &[device.path.clone(), "--script".into(), "mklabel".into(), "msdos".into()],
+        "parted mklabel",
+    ) {
+        return fail("parted mklabel failed.");
+    }
+    if !step(
+        ctx,
+        "parted",
+        &[
+            device.path.clone(),
+            "--script".into(),
+            "mkpart".into(),
+            "primary".into(),
+            "1MiB".into(),
+            "100%".into(),
+        ],
+        "parted mkpart",
+    ) {
+        return fail("parted mkpart failed.");
+    }
+
+    // Let the kernel/udev pick up the new partition.
+    let part = match wait_for_partition(ctx, device) {
+        Some(p) => p,
+        None => return fail("New partition node did not appear."),
+    };
+    ctx.info(format!("New partition: {part}"));
+
+    // 6. Format.
+    ctx.progress(0.7, "Formatting");
+    let label = sanitize_label(&opts.label);
+    let format_ok = match opts.filesystem {
+        FsKind::Exfat => step(
+            ctx,
+            "mkfs.exfat",
+            &["-L".into(), label.clone(), part.clone()],
+            "mkfs.exfat",
+        ),
+        FsKind::Fat32 => step(
+            ctx,
+            "mkfs.vfat",
+            &["-F".into(), "32".into(), "-n".into(), label.clone(), part.clone()],
+            "mkfs.vfat",
+        ),
+    };
+    if !format_ok {
+        return fail("Filesystem creation failed.");
+    }
+    ctx.success(format!(
+        "Formatted {part} as {} labelled {label}.",
+        match opts.filesystem {
+            FsKind::Exfat => "exFAT",
+            FsKind::Fat32 => "FAT32",
+        }
+    ));
+
+    // 7. End-to-end verification through the mounted filesystem.
+    ctx.progress(0.8, "Verifying");
+    let verify = verify_filesystem(ctx, &part, ctx.cancel_flag());
+    match verify {
+        VerifyResult::Ok => {
+            ctx.progress(1.0, "Done");
+            ctx.success("Rebuild complete: drive formatted and verified end-to-end.");
+            OpOutcome {
+                success: true,
+                summary: "PASS - drive rebuilt and verified.".to_string(),
+            }
+        }
+        VerifyResult::Corrupted => {
+            ctx.error("f3read found corrupted/lost/overwritten data - the drive is unreliable.");
+            fail("Verification failed: data integrity errors.")
+        }
+        VerifyResult::Failed(msg) => {
+            ctx.warn(format!(
+                "Format succeeded but verification could not complete: {msg}"
+            ));
+            OpOutcome {
+                success: true,
+                summary: "Formatted, but end-to-end verify was skipped/incomplete.".to_string(),
+            }
+        }
+        VerifyResult::Cancelled => cancelled(ctx),
+    }
+}
+
+// --- Steps ---------------------------------------------------------------
+
+fn unmount_all(ctx: &OpContext, device: &Device) -> bool {
+    if device.mounted_partitions.is_empty() {
+        ctx.info("No mounted partitions to unmount.");
+        return true;
+    }
+    for mp in &device.mounted_partitions {
+        ctx.info(format!("Unmounting {} (at {})", mp.path, mp.mountpoint));
+        let res = privileged::run_streaming(
+            "umount",
+            std::slice::from_ref(&mp.path),
+            true,
+            ctx.cancel_flag(),
+            |line| ctx.info(line.to_string()),
+        );
+        match res {
+            Ok(r) if r.success() => {}
+            Ok(r) if r.cancelled => return false,
+            Ok(_) => {
+                // umount can fail if already unmounted; re-check by trying lazy unmount.
+                ctx.warn(format!("Initial umount of {} failed; retrying with udisks.", mp.path));
+                let res2 = privileged::run_streaming(
+                    "udisksctl",
+                    &["unmount".into(), "-b".into(), mp.path.clone()],
+                    false,
+                    ctx.cancel_flag(),
+                    |line| ctx.info(line.to_string()),
+                );
+                if !matches!(res2, Ok(r) if r.success()) {
+                    ctx.error(format!("Failed to unmount {}.", mp.path));
+                    return false;
+                }
+            }
+            Err(e) => {
+                ctx.error(format!("umount error: {e}"));
+                return false;
+            }
+        }
+    }
+    true
+}
+
+enum ProbeResult {
+    Real,
+    Fake,
+    Failed,
+    Cancelled,
+}
+
+fn f3probe(ctx: &OpContext, device: &Device) -> ProbeResult {
+    ctx.info(format!("Running f3probe (destructive) on {}...", device.path));
+    let mut fake = false;
+    let mut real = false;
+    let res = privileged::run_streaming(
+        "f3probe",
+        &["--destructive".into(), "--time-ops".into(), device.path.clone()],
+        true,
+        ctx.cancel_flag(),
+        |line| {
+            let low = line.to_lowercase();
+            if low.contains("counterfeit") || low.contains("bad news") {
+                fake = true;
+            }
+            if low.contains("good news") || low.contains("is the real thing") {
+                real = true;
+            }
+            ctx.info(line.to_string());
+        },
+    );
+    match res {
+        Ok(r) if r.cancelled => ProbeResult::Cancelled,
+        Ok(r) if r.success() => {
+            if fake {
+                ProbeResult::Fake
+            } else if real {
+                ProbeResult::Real
+            } else {
+                // No explicit verdict but exited cleanly: treat as real but warn.
+                ctx.warn("f3probe gave no explicit verdict; proceeding as genuine.");
+                ProbeResult::Real
+            }
+        }
+        Ok(_) => ProbeResult::Failed,
+        Err(e) => {
+            ctx.error(format!("f3probe error: {e}"));
+            ProbeResult::Failed
+        }
+    }
+}
+
+fn surface_test(ctx: &OpContext, device: &Device, full_patterns: bool) -> bool {
+    let mut args: Vec<String> = vec!["-wsv".into(), "-b".into(), "4096".into()];
+    if !full_patterns {
+        args.push("-t".into());
+        args.push("random".into());
+    }
+    args.push(device.path.clone());
+
+    ctx.info(format!(
+        "Running destructive badblocks surface test ({}). This can take a long time.",
+        if full_patterns { "4 patterns" } else { "1 random pass" }
+    ));
+
+    let mut bad_count: Option<u64> = None;
+    let mut total_blocks: Option<u64> = None;
+    let re_pct = regex::Regex::new(r"(\d+(?:\.\d+)?)% done").unwrap();
+    let re_bad = regex::Regex::new(r"(\d+)\s+bad blocks? found").unwrap();
+    let re_total = regex::Regex::new(r"(?:Checking blocks|From block)\s+\d+\s+to\s+(\d+)").unwrap();
+
+    let res = privileged::run_streaming(
+        "badblocks",
+        &args,
+        true,
+        ctx.cancel_flag(),
+        |line| {
+            if let Some(c) = re_total.captures(line) {
+                total_blocks = c[1].parse::<u64>().ok().map(|n| n + 1);
+            }
+            if let Some(c) = re_pct.captures(line) {
+                if let Ok(p) = c[1].parse::<f32>() {
+                    let detail = match total_blocks {
+                        Some(total) => {
+                            let done = ((p as f64 / 100.0) * total as f64).round() as u64;
+                            format!(
+                                "{} / {} blocks ({:.1}%)",
+                                crate::ops::scan::group_thousands(done),
+                                crate::ops::scan::group_thousands(total),
+                                p
+                            )
+                        }
+                        None => format!("{p:.1}%"),
+                    };
+                    // Map surface-test progress into the 0.15..0.55 band.
+                    ctx.progress_detail(0.15 + (p / 100.0) * 0.40, "Surface test", detail);
+                }
+            }
+            if let Some(c) = re_bad.captures(line) {
+                bad_count = c[1].parse::<u64>().ok();
+            }
+            if !line.contains("% done") {
+                ctx.info(line.to_string());
+            }
+        },
+    );
+
+    match res {
+        Ok(r) if r.cancelled => false,
+        Ok(r) if r.success() => match bad_count {
+            Some(0) | None => {
+                ctx.success("Surface test passed: 0 bad blocks.");
+                true
+            }
+            Some(n) => {
+                ctx.error(format!("Surface test found {n} bad block(s)."));
+                false
+            }
+        },
+        _ => {
+            ctx.error("badblocks surface test failed.");
+            false
+        }
+    }
+}
+
+fn step(ctx: &OpContext, program: &str, args: &[String], phase: &str) -> bool {
+    ctx.info(format!("$ {program} {}", args.join(" ")));
+    let res = privileged::run_streaming(
+        program,
+        args,
+        true,
+        ctx.cancel_flag(),
+        |line| ctx.info(line.to_string()),
+    );
+    match res {
+        Ok(RunResult { cancelled: true, .. }) => {
+            ctx.warn(format!("{phase} cancelled."));
+            false
+        }
+        Ok(r) if r.status.success() => true,
+        Ok(r) => {
+            ctx.error(format!("{phase} exited with {}", r.status));
+            false
+        }
+        Err(e) => {
+            ctx.error(format!("{phase} error: {e}"));
+            false
+        }
+    }
+}
+
+enum VerifyResult {
+    Ok,
+    Corrupted,
+    Failed(String),
+    Cancelled,
+}
+
+fn verify_filesystem(ctx: &OpContext, part: &str, cancel: &Arc<AtomicBool>) -> VerifyResult {
+    ctx.info(format!("Mounting {part} for verification..."));
+    let mut mountpoint: Option<String> = None;
+    let res = privileged::run_streaming(
+        "udisksctl",
+        &["mount".into(), "-b".into(), part.to_string()],
+        false,
+        cancel,
+        |line| {
+            if let Some(idx) = line.find(" at ") {
+                let mp = line[idx + 4..].trim().trim_end_matches('.').to_string();
+                if !mp.is_empty() {
+                    mountpoint = Some(mp);
+                }
+            }
+            ctx.info(line.to_string());
+        },
+    );
+    if !matches!(res, Ok(ref r) if r.success()) {
+        return VerifyResult::Failed("could not mount new filesystem".to_string());
+    }
+    let mountpoint = match mountpoint {
+        Some(mp) => mp,
+        None => return VerifyResult::Failed("could not determine mountpoint".to_string()),
+    };
+    ctx.info(format!("Mounted at {mountpoint}"));
+
+    // f3write fills the filesystem with test files.
+    ctx.progress(0.85, "f3write");
+    ctx.info("Running f3write (filling drive with verifiable data)...");
+    let wres = privileged::run_streaming(
+        "f3write",
+        &[format!("{}/", mountpoint)],
+        false,
+        cancel,
+        |line| ctx.info(line.to_string()),
+    );
+    if matches!(wres, Ok(ref r) if r.cancelled) {
+        let _ = unmount_verify(ctx, part);
+        return VerifyResult::Cancelled;
+    }
+    if !matches!(wres, Ok(ref r) if r.success()) {
+        let _ = unmount_verify(ctx, part);
+        return VerifyResult::Failed("f3write failed".to_string());
+    }
+
+    // f3read verifies them.
+    ctx.progress(0.92, "f3read");
+    ctx.info("Running f3read (verifying data integrity)...");
+    let mut corrupted = false;
+    let rres = privileged::run_streaming(
+        "f3read",
+        &[format!("{}/", mountpoint)],
+        false,
+        cancel,
+        |line| {
+            if line_reports_loss(line) {
+                corrupted = true;
+                ctx.warn(line.to_string());
+            } else {
+                ctx.info(line.to_string());
+            }
+        },
+    );
+    if matches!(rres, Ok(ref r) if r.cancelled) {
+        cleanup_test_files(ctx, &mountpoint);
+        let _ = unmount_verify(ctx, part);
+        return VerifyResult::Cancelled;
+    }
+    let read_ok = matches!(rres, Ok(ref r) if r.success());
+
+    cleanup_test_files(ctx, &mountpoint);
+    sync_disk(ctx);
+    let _ = unmount_verify(ctx, part);
+
+    if !read_ok {
+        return VerifyResult::Failed("f3read failed".to_string());
+    }
+    if corrupted {
+        VerifyResult::Corrupted
+    } else {
+        VerifyResult::Ok
+    }
+}
+
+/// True if an f3read summary line reports a non-zero count of lost, corrupted,
+/// slightly-changed or overwritten sectors.
+fn line_reports_loss(line: &str) -> bool {
+    let markers = ["Data LOST", "Corrupted", "Slightly changed", "Overwritten"];
+    for m in markers {
+        if let Some(idx) = line.find(m) {
+            let tail = &line[idx..];
+            if let Some(re) = sector_regex() {
+                if let Some(c) = re.captures(tail) {
+                    if let Ok(n) = c[1].parse::<u64>() {
+                        if n > 0 {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn sector_regex() -> Option<regex::Regex> {
+    regex::Regex::new(r"\((\d+)\s+sectors?\)").ok()
+}
+
+fn cleanup_test_files(ctx: &OpContext, mountpoint: &str) {
+    ctx.info("Removing f3 test files (*.h2w)...");
+    if let Ok(entries) = std::fs::read_dir(mountpoint) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("h2w") {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+fn sync_disk(ctx: &OpContext) {
+    ctx.info("Syncing...");
+    let _ = std::process::Command::new("sync").status();
+}
+
+fn unmount_verify(ctx: &OpContext, part: &str) -> bool {
+    let res = privileged::run_streaming(
+        "udisksctl",
+        &["unmount".into(), "-b".into(), part.to_string()],
+        false,
+        &Arc::new(AtomicBool::new(false)),
+        |line| ctx.info(line.to_string()),
+    );
+    matches!(res, Ok(r) if r.success())
+}
+
+// --- Helpers -------------------------------------------------------------
+
+fn wait_for_partition(ctx: &OpContext, device: &Device) -> Option<String> {
+    let part = partition_path(&device.path, 1);
+    ctx.info("Waiting for partition to settle...");
+    let _ = std::process::Command::new("udevadm").arg("settle").status();
+    for _ in 0..20 {
+        if Path::new(&part).exists() {
+            return Some(part);
+        }
+        thread::sleep(Duration::from_millis(300));
+    }
+    if Path::new(&part).exists() {
+        Some(part)
+    } else {
+        None
+    }
+}
+
+/// Build the partition device path. NVMe/mmc style names ending in a digit get a
+/// `p` separator; classic `sdX` names do not.
+fn partition_path(disk: &str, index: u32) -> String {
+    let ends_digit = disk.chars().last().is_some_and(|c| c.is_ascii_digit());
+    if ends_digit {
+        format!("{disk}p{index}")
+    } else {
+        format!("{disk}{index}")
+    }
+}
+
+/// FAT/exFAT tooling is happiest with an uppercase label of <=11 chars.
+fn sanitize_label(label: &str) -> String {
+    let cleaned: String = label
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let upper = cleaned.to_uppercase();
+    let truncated: String = upper.chars().take(11).collect();
+    if truncated.is_empty() {
+        "USBDRIVE".to_string()
+    } else {
+        truncated
+    }
+}
+
+fn fail(msg: &str) -> OpOutcome {
+    OpOutcome { success: false, summary: msg.to_string() }
+}
+
+fn cancelled(ctx: &OpContext) -> OpOutcome {
+    ctx.warn("Operation cancelled by user.");
+    OpOutcome { success: false, summary: "Cancelled.".to_string() }
+}

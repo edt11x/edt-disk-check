@@ -1,0 +1,459 @@
+import {
+    Button, ListView, ScrollView, CheckBox, ComboBox, LineEdit,
+    VerticalBox, HorizontalBox, GroupBox
+} from "std-widgets.slint";
+
+export struct DeviceRow {
+    path: string,
+    name: string,
+    size: string,
+    model: string,
+    tran: string,
+    eligible: bool,
+    is-system: bool,
+    is-usb: bool,
+    is-mounted: bool,
+    block-reason: string,
+}
+
+export struct LogEntry {
+    text: string,
+    level: int,   // 0 info, 1 warn, 2 error, 3 success
+}
+
+component Badge inherits Rectangle {
+    in property <string> text;
+    in property <color> bg;
+    border-radius: 4px;
+    background: bg;
+    height: 18px;
+    horizontal-stretch: 0;
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        Text {
+            text: root.text;
+            color: white;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A prominent progress bar with a filled indicator and a centered caption that
+// carries granular detail (e.g. processed/total block counts and percent).
+component GranularProgress inherits Rectangle {
+    in property <float> fraction;
+    in property <string> caption;
+    in property <bool> active;
+    height: 30px;
+    border-radius: 6px;
+    background: #232323;
+    border-width: 1px;
+    border-color: #4a4a4a;
+    clip: true;
+
+    // Filled portion.
+    Rectangle {
+        x: 0;
+        y: 0;
+        height: parent.height;
+        width: parent.width * root.fraction;
+        background: root.active ? #2e9e4f : #3d6fb0;
+        animate width { duration: 120ms; easing: ease-out; }
+    }
+
+    // Subtle right edge of the fill for a more obvious boundary.
+    Rectangle {
+        y: 0;
+        width: root.fraction > 0.001 && root.fraction < 0.999 ? 2px : 0px;
+        height: parent.height;
+        x: parent.width * root.fraction - self.width;
+        background: white;
+        opacity: 0.6;
+    }
+
+    Text {
+        x: 8px;
+        width: parent.width - 16px;
+        text: root.caption;
+        color: white;
+        font-size: 12px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "USB Disk Checker";
+    preferred-width: 1000px;
+    preferred-height: 720px;
+    min-width: 820px;
+    min-height: 560px;
+
+    // --- state from Rust ---
+    in property <[DeviceRow]> devices;
+    in property <[LogEntry]> log-entries;
+    in property <bool> busy;
+    in property <float> progress;
+    in property <string> phase;
+    in property <string> progress-caption;
+    in property <string> status-summary;
+    in-out property <int> selected-index: -1;
+
+    // --- callbacks to Rust ---
+    callback refresh();
+    callback scan(int /*index*/, bool /*non-destructive*/);
+    callback rebuild(int /*index*/, bool /*fat32*/, string /*label*/, bool /*surface*/, bool /*full-patterns*/);
+    callback cancel-op();
+
+    // --- confirm dialog state ---
+    property <bool> confirm-visible: false;
+    property <int> confirm-step: 1;
+    property <bool> ack-data: false;
+    property <bool> ack-device: false;
+
+    // --- rebuild options (bound to controls, read by the overlay) ---
+    property <int> fs-index: 0;
+    property <string> rebuild-label: "USBDRIVE";
+    property <bool> surface-test: false;
+    property <bool> surface-full: false;
+
+    function selected() -> DeviceRow {
+        root.devices[root.selected-index]
+    }
+    function has-selection() -> bool {
+        root.selected-index >= 0 && root.selected-index < root.devices.length
+    }
+
+    VerticalBox {
+        // Header: title + Refresh on the left (over the device list column),
+        // and the progress bar on the right (aligned with the "Selected device"
+        // column below it).
+        HorizontalBox {
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                spacing: 12px;
+                Text {
+                    text: "USB Disk Checker";
+                    font-size: 22px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Button {
+                    text: "Refresh";
+                    enabled: !root.busy;
+                    clicked => { root.refresh(); }
+                }
+            }
+            VerticalLayout {
+                width: 420px;
+                horizontal-stretch: 0;
+                alignment: center;
+                GranularProgress {
+                    fraction: root.busy ? root.progress : (root.status-summary != "" ? 1.0 : 0.0);
+                    active: root.busy;
+                    caption: root.busy ? root.progress-caption : (root.status-summary != "" ? root.status-summary : "Idle");
+                }
+            }
+        }
+
+        HorizontalBox {
+            // Device list
+            GroupBox {
+                title: "Detected disks";
+                horizontal-stretch: 1;
+                ListView {
+                    for device[idx] in root.devices: Rectangle {
+                        height: 62px;
+                        background: idx == root.selected-index ? #2d5a88 : (touch.has-hover && device.eligible ? #3a3a3a : transparent);
+                        border-radius: 6px;
+                        opacity: device.eligible ? 1.0 : 0.5;
+
+                        touch := TouchArea {
+                            enabled: device.eligible && !root.busy;
+                            clicked => { root.selected-index = idx; }
+                        }
+
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 3px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: device.path + "  -  " + device.size;
+                                    font-weight: 700;
+                                    font-size: 14px;
+                                    horizontal-stretch: 1;
+                                }
+                                if device.is-usb: Badge { text: "USB"; bg: #2e7d32; }
+                                if device.is-system: Badge { text: "SYSTEM"; bg: #c62828; }
+                                if device.is-mounted: Badge { text: "MOUNTED"; bg: #f9a825; }
+                            }
+                            Text {
+                                text: device.model + " (" + device.tran + ")";
+                                font-size: 12px;
+                                color: #bbbbbb;
+                                overflow: elide;
+                            }
+                            if !device.eligible: Text {
+                                text: device.block-reason;
+                                font-size: 11px;
+                                color: #ff8a80;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right panel
+            VerticalBox {
+                width: 420px;
+                horizontal-stretch: 0;
+
+                GroupBox {
+                    title: "Selected device";
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: root.has-selection() ? root.selected().path : "No eligible device selected";
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: root.has-selection() ? (root.selected().model + " - " + root.selected().size) : "Select a USB device from the list.";
+                            color: #bbbbbb;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                GroupBox {
+                    title: "Non-destructive scan";
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Tests every block for read (and optionally write) errors without erasing data.";
+                            font-size: 12px;
+                            color: #bbbbbb;
+                            wrap: word-wrap;
+                        }
+                        nd-check := CheckBox {
+                            text: "Non-destructive read-write (slower, catches write faults)";
+                        }
+                        Button {
+                            text: "Scan for errors (safe)";
+                            enabled: root.has-selection() && !root.busy;
+                            clicked => { root.scan(root.selected-index, nd-check.checked); }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    title: "Destructive rebuild";
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "ERASES the drive, tests it, and rebuilds a clean filesystem.";
+                            font-size: 12px;
+                            color: #ff8a80;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "Filesystem:"; vertical-alignment: center; }
+                            ComboBox {
+                                model: ["exFAT (recommended)", "FAT32"];
+                                current-index <=> root.fs-index;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "Label:"; vertical-alignment: center; }
+                            LineEdit {
+                                text <=> root.rebuild-label;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        CheckBox {
+                            text: "Run full badblocks surface test (slow)";
+                            checked <=> root.surface-test;
+                        }
+                        CheckBox {
+                            text: "Four patterns (vs single random pass)";
+                            enabled: root.surface-test;
+                            checked <=> root.surface-full;
+                        }
+                        Button {
+                            text: "Destructive rebuild...";
+                            enabled: root.has-selection() && !root.busy;
+                            clicked => {
+                                root.ack-data = false;
+                                root.ack-device = false;
+                                root.confirm-step = 1;
+                                root.confirm-visible = true;
+                            }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    title: "Operation";
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: root.busy ? root.phase : (root.status-summary != "" ? root.status-summary : "No operation running.");
+                            wrap: word-wrap;
+                        }
+                        Button {
+                            text: "Cancel";
+                            enabled: root.busy;
+                            clicked => { root.cancel-op(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Log
+        GroupBox {
+            title: "Log";
+            vertical-stretch: 1;
+            ListView {
+                for entry in root.log-entries: Text {
+                    text: entry.text;
+                    font-family: "monospace";
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    color: entry.level == 2 ? #ff5252
+                         : entry.level == 1 ? #ffb300
+                         : entry.level == 3 ? #69f0ae
+                         : #e0e0e0;
+                }
+            }
+        }
+    }
+
+    // --- Destructive confirmation overlay ---
+    if root.confirm-visible: Rectangle {
+        background: #000000cc;
+        TouchArea {} // swallow clicks behind the dialog
+
+        Rectangle {
+            width: 520px;
+            height: 320px;
+            background: #2b2b2b;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #555;
+
+            VerticalBox {
+                padding: 20px;
+                spacing: 14px;
+
+                Text {
+                    text: "Confirm destructive rebuild - step " + root.confirm-step + " of 3";
+                    font-size: 18px;
+                    font-weight: 700;
+                    color: #ff8a80;
+                }
+
+                // Step 1: data-loss acknowledgement
+                if root.confirm-step == 1: VerticalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: "This will PERMANENTLY ERASE all data on the selected drive. This cannot be undone.";
+                        wrap: word-wrap;
+                    }
+                    CheckBox {
+                        text: "I understand all data on this drive will be destroyed.";
+                        checked <=> root.ack-data;
+                    }
+                }
+
+                // Step 2: device identity confirmation
+                if root.confirm-step == 2: VerticalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: "Confirm you are erasing the correct device:";
+                        wrap: word-wrap;
+                    }
+                    Rectangle {
+                        background: #1e1e1e;
+                        border-radius: 6px;
+                        height: 80px;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 4px;
+                            Text {
+                                text: root.has-selection() ? root.selected().path : "";
+                                font-weight: 700;
+                                font-size: 16px;
+                            }
+                            Text {
+                                text: root.has-selection() ? (root.selected().model + " - " + root.selected().size) : "";
+                                color: #bbbbbb;
+                            }
+                        }
+                    }
+                    CheckBox {
+                        text: "Yes, this is the drive I want to erase.";
+                        checked <=> root.ack-device;
+                    }
+                }
+
+                // Step 3: final trigger
+                if root.confirm-step == 3: VerticalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: "Last chance. Clicking 'Erase and rebuild' begins the destructive process on " +
+                              (root.has-selection() ? root.selected().path : "") + ".";
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "You will be prompted for authentication for each step.";
+                        color: #bbbbbb;
+                        font-size: 12px;
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Button {
+                        text: "Cancel";
+                        clicked => { root.confirm-visible = false; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: "Back";
+                        enabled: root.confirm-step > 1;
+                        clicked => { root.confirm-step = root.confirm-step - 1; }
+                    }
+                    if root.confirm-step < 3: Button {
+                        text: "Next";
+                        enabled: (root.confirm-step == 1 && root.ack-data)
+                              || (root.confirm-step == 2 && root.ack-device);
+                        clicked => { root.confirm-step = root.confirm-step + 1; }
+                    }
+                    if root.confirm-step == 3: Button {
+                        text: "Erase and rebuild";
+                        clicked => {
+                            root.confirm-visible = false;
+                            root.rebuild(
+                                root.selected-index,
+                                root.fs-index == 1,
+                                root.rebuild-label,
+                                root.surface-test,
+                                root.surface-full
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

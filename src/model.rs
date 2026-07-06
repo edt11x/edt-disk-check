@@ -1,0 +1,162 @@
+//! Shared data types used across the enumeration, worker, and operation modules.
+//!
+//! These are plain Rust types kept independent of the Slint-generated types so
+//! the backend logic can be tested and reasoned about without the UI.
+
+/// A whole-disk block device as reported by `lsblk`, enriched with the safety
+/// classification we compute for it.
+#[derive(Debug, Clone)]
+pub struct Device {
+    /// Resolved device node, e.g. `/dev/sda`. Always taken verbatim from lsblk,
+    /// never string-built, to avoid ever targeting the wrong device.
+    pub path: String,
+    /// Kernel name, e.g. `sda`.
+    pub name: String,
+    /// Human readable size, e.g. `28.7G`.
+    pub size: String,
+    /// Model string, e.g. `SanDisk Ultra`.
+    pub model: String,
+    /// Vendor string.
+    pub vendor: String,
+    /// Transport, e.g. `usb`, `sata`, `nvme`.
+    pub tran: String,
+    /// Partition device nodes that are currently mounted, with their mountpoints.
+    pub mounted_partitions: Vec<MountedPartition>,
+    pub safety: SafetyClass,
+}
+
+impl Device {
+    /// A device may be operated on at all only if it is a USB device that is not
+    /// part of the running system.
+    pub fn is_eligible(&self) -> bool {
+        self.safety.is_usb && !self.safety.is_system
+    }
+
+    /// A concise reason the device is blocked, or `None` if it is eligible.
+    pub fn block_reason(&self) -> Option<String> {
+        if self.safety.is_system {
+            Some("System disk - operations refused".to_string())
+        } else if !self.safety.is_usb {
+            Some(format!("Not a USB device (transport: {})", self.display_tran()))
+        } else {
+            None
+        }
+    }
+
+    pub fn display_tran(&self) -> String {
+        if self.tran.is_empty() {
+            "unknown".to_string()
+        } else {
+            self.tran.clone()
+        }
+    }
+
+    pub fn display_model(&self) -> String {
+        let combined = format!("{} {}", self.vendor.trim(), self.model.trim());
+        let combined = combined.trim().to_string();
+        if combined.is_empty() {
+            "Unknown device".to_string()
+        } else {
+            combined
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MountedPartition {
+    pub path: String,
+    pub mountpoint: String,
+}
+
+/// The computed safety facts about a device that gate what we allow.
+#[derive(Debug, Clone, Default)]
+pub struct SafetyClass {
+    pub is_usb: bool,
+    /// Hosts the running root/boot/home/swap, so it must never be touched.
+    pub is_system: bool,
+    /// Any partition currently mounted.
+    pub is_mounted: bool,
+}
+
+/// The kind of operation the user requested.
+#[derive(Debug, Clone)]
+pub enum OpKind {
+    /// Non-destructive block scan.
+    Scan { mode: ScanMode },
+    /// Destructive test + reformat to a fresh filesystem.
+    Rebuild(RebuildOptions),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanMode {
+    /// `badblocks -sv`: read every block. Fully safe.
+    ReadOnly,
+    /// `badblocks -nsv`: non-destructive read-write test. Restores data.
+    NonDestructive,
+}
+
+#[derive(Debug, Clone)]
+pub struct RebuildOptions {
+    pub filesystem: FsKind,
+    pub label: String,
+    /// Whether to run the (slow) destructive `badblocks -w` surface test.
+    pub surface_test: bool,
+    /// Four-pattern (full) vs single random pass for the surface test.
+    pub surface_full_patterns: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FsKind {
+    Exfat,
+    Fat32,
+}
+
+/// A progress/log/state update emitted by the worker toward the UI.
+#[derive(Debug, Clone)]
+pub enum Update {
+    /// A line of log output to append.
+    Log(LogLine),
+    /// Progress fraction in [0.0, 1.0], a short status phrase, and an optional
+    /// granular detail line (e.g. processed/total block counts).
+    Progress { fraction: f32, phase: String, detail: String },
+    /// The current operation finished.
+    Finished(OpOutcome),
+}
+
+#[derive(Debug, Clone)]
+pub struct LogLine {
+    pub level: LogLevel,
+    pub text: String,
+}
+
+impl LogLine {
+    pub fn info(text: impl Into<String>) -> Self {
+        Self { level: LogLevel::Info, text: text.into() }
+    }
+    pub fn warn(text: impl Into<String>) -> Self {
+        Self { level: LogLevel::Warn, text: text.into() }
+    }
+    pub fn error(text: impl Into<String>) -> Self {
+        Self { level: LogLevel::Error, text: text.into() }
+    }
+    pub fn success(text: impl Into<String>) -> Self {
+        Self { level: LogLevel::Success, text: text.into() }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogLevel {
+    Info,
+    Warn,
+    Error,
+    Success,
+}
+
+#[derive(Debug, Clone)]
+pub struct OpOutcome {
+    /// Whether the operation completed successfully. Retained for callers/tests
+    /// that branch on the result.
+    #[allow(dead_code)]
+    pub success: bool,
+    pub summary: String,
+}
