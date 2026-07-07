@@ -142,11 +142,12 @@ fn to_row(d: &Device) -> DeviceRow {
         size: d.size.clone().into(),
         model: d.display_model().into(),
         tran: d.display_tran().into(),
-        eligible: d.is_eligible(),
+        eligible: d.can_scan(),
+        can_rebuild: d.can_rebuild(),
         is_system: d.safety.is_system,
         is_usb: d.safety.is_usb,
         is_mounted: d.safety.is_mounted,
-        block_reason: d.block_reason().unwrap_or_default().into(),
+        block_reason: d.rebuild_block_reason().unwrap_or_default().into(),
     }
 }
 
@@ -164,8 +165,14 @@ fn start_operation(
             return;
         }
         let d = st.devices[index as usize].clone();
-        if !d.is_eligible() {
-            return; // defensive: UI should already prevent this.
+        // Op-specific guard (defensive; the UI should already prevent this):
+        // scanning is allowed on any disk, rebuilding only on USB/non-system.
+        let allowed = match op {
+            OpKind::Scan => d.can_scan(),
+            OpKind::Rebuild(_) => d.can_rebuild(),
+        };
+        if !allowed {
+            return;
         }
         d
     };

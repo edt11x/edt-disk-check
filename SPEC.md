@@ -44,17 +44,24 @@ and shells out to native Linux tools, escalating per-operation via `pkexec`.
 These are the most important requirements. Any change MUST preserve them, and
 they MUST remain covered by tests.
 
-- **S1 — Only USB, non-system disks are operable.** A device is *eligible* iff
-  `is_usb && !is_system`. Everything else (internal disks, the disk backing the
-  running OS, non-USB transports) is non-selectable in the UI and rejected again
-  inside the operation as a final guard.
+- **S1 — Only USB, non-system disks may be *destructively rebuilt*.** Rebuild
+  eligibility is `can_rebuild() == is_usb && !is_system`. The read-only scan, by
+  contrast, is allowed on *any* enumerated disk (`can_scan()`), because it never
+  writes (see S3) — this lets a user check an internal or system disk's media
+  and files for integrity. The rebuild guard is enforced in the UI (the rebuild
+  button/confirmation is disabled for non-USB/system disks) and re-asserted
+  inside `rebuild::run` as a final guard.
 - **S2 — System-disk detection is conservative.** The disk backing `/`, `/boot`,
   `/boot/efi`, `/home`, `/var`, `/usr` is resolved through mount → partition →
   parent-disk (including LVM-on-LUKS chains) and flagged as a system disk. When
   in doubt, classify as system (i.e. refuse).
 - **S3 — The read-only scan never writes.** Both scan passes are strictly read
-  only. `badblocks -n` (write-based "non-destructive") is intentionally NOT
-  offered.
+  only, which is what makes scanning any disk (including a mounted system disk)
+  safe. The block pass runs `badblocks -sv -f` (no `-w`); `-f` only bypasses the
+  mount check so a mounted disk can be read, it does not enable any writes. The
+  file pass mounts read-only (or reads an already-mounted fs in place) and stays
+  on the target filesystem. `badblocks -n` (write-based "non-destructive") is
+  intentionally NOT offered.
 - **S4 — Destructive actions are gated.** The rebuild requires a 3-step,
   click-to-acknowledge confirmation, and the pipeline halts immediately if
   `f3probe` reports counterfeit/fake-capacity flash.
@@ -82,7 +89,10 @@ they MUST remain covered by tests.
 ### 4.2 Read-only scan (two passes)
 Runs on the worker thread; overall progress bar split 0.0–0.5 / 0.5–1.0.
 
-- **Pass 1 — block scan.** `badblocks -sv -b 4096 <device>` via `pkexec`. Parse
+Scanning is allowed on any enumerated disk (system/non-USB included).
+
+- **Pass 1 — block scan.** `badblocks -sv -f -b 4096 <device>` via `pkexec`
+  (`-f` allows a mounted device to be read). Parse
   `X% done` and the `Checking blocks 0 to N` preamble to show
   `processed / total blocks (percent)`. Collect bad-block LBAs and the
   `N bad blocks found` summary. Progress mapped to 0.0–0.5.
@@ -96,7 +106,10 @@ Runs on the worker thread; overall progress bar split 0.0–0.5 / 0.5–1.0.
      read-only via `udisksctl mount -b <part> -o ro` and remember to unmount it
      afterward.
   3. Walk each mountpoint from the root, collecting regular files (skip symlinks,
-     like `find -type f`).
+     like `find -type f`), staying on a single filesystem — entries whose device
+     id differs from the mount root's are skipped (`find -xdev` semantics). This
+     keeps a system-disk scan out of `/proc`, `/sys`, `/dev`, `/run`, nested
+     mounts, and the USB stick itself.
   4. Read each file end to end **in-process** (Rust `File::read`, 1 MiB chunks,
      bytes discarded). Show each file path in the live status. Check the cancel
      flag between chunks.
@@ -178,8 +191,9 @@ Single window (`AppWindow`, defined in `ui/app.slint`).
 - **Header:** title, "Refresh" button, and a prominent `GranularProgress` bar
   (fraction + caption `"<phase> - <detail>"`, e.g. block or file counts).
 - **Left panel:** device list. Each `DeviceRow` shows path, name, size, model,
-  transport, and a badge/state. Ineligible rows are greyed-out, non-selectable,
-  and show `block_reason`.
+  transport, and badges. Every disk is selectable (all are scannable). Disks
+  that cannot be rebuilt (system/non-USB) show a `block_reason` note; the
+  rebuild controls are disabled while those are selected.
 - **Right panel:**
   - "Read-only scan" group: description + "Scan for errors (read-only)" button →
     `scan(index)`.
@@ -207,7 +221,8 @@ Callbacks (Rust ↔ Slint): `refresh()`, `scan(int index)`,
 ## 6. Data model (`src/model.rs`)
 
 - `Device { path, name, size, model, vendor, tran, mounted_partitions, safety }`
-  with `is_eligible()` and `block_reason()`.
+  with `can_scan()` (any disk), `can_rebuild()` (USB, non-system), and
+  `rebuild_block_reason()`.
 - `MountedPartition { path, mountpoint }`.
 - `SafetyClass { is_usb, is_system, is_mounted }`.
 - `OpKind::Scan | OpKind::Rebuild(RebuildOptions)`.
@@ -255,7 +270,7 @@ logic is unit-testable without a UI.
   the same file; tests must be deterministic and free of real device I/O.
 - The safety invariant (S1/S2) is asserted against the host's real block devices
   in `lsblk.rs` tests: no system/non-USB disk is ever eligible.
-- Current suite: **28 tests** covering safety, lsblk JSON parsing, badblocks
+- Current suite: **29 tests** covering safety, lsblk JSON parsing, badblocks
   parsing/progress, filesystem-label sanitization, partition-path building,
   f3read loss detection, tool-failure concise-reason distillation, filesystem
   enumeration, file-tree walking, read-error classification, mountpoint parsing,

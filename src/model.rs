@@ -26,19 +26,30 @@ pub struct Device {
 }
 
 impl Device {
-    /// A device may be operated on at all only if it is a USB device that is not
-    /// part of the running system.
-    pub fn is_eligible(&self) -> bool {
+    /// The read-only scan never writes, so it is safe to run on *any* real disk,
+    /// including system and non-USB disks (e.g. to check an internal drive's
+    /// media and files for integrity). Gates the scan action.
+    pub fn can_scan(&self) -> bool {
+        !self.path.is_empty()
+    }
+
+    /// The destructive rebuild erases the disk, so it may only ever run on a USB
+    /// device that is not part of the running system. Gates the rebuild action.
+    pub fn can_rebuild(&self) -> bool {
         self.safety.is_usb && !self.safety.is_system
     }
 
-    /// A concise reason the device is blocked, or `None` if it is eligible.
-    pub fn block_reason(&self) -> Option<String> {
+    /// A concise reason the *destructive rebuild* is refused for this device, or
+    /// `None` when the rebuild is allowed. The read-only scan is always allowed.
+    pub fn rebuild_block_reason(&self) -> Option<String> {
         if self.safety.is_system {
-            Some("System disk - operations refused".to_string())
+            Some(
+                "System disk - destructive rebuild refused (read-only scan still allowed)"
+                    .to_string(),
+            )
         } else if !self.safety.is_usb {
             Some(format!(
-                "Not a USB device (transport: {})",
+                "Not a USB device (transport: {}) - destructive rebuild refused (read-only scan still allowed)",
                 self.display_tran()
             ))
         } else {

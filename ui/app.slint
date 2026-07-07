@@ -1,6 +1,6 @@
 import {
     Button, ListView, ScrollView, CheckBox, ComboBox, LineEdit,
-    VerticalBox, HorizontalBox, GroupBox
+    VerticalBox, HorizontalBox, GroupBox, Palette
 } from "std-widgets.slint";
 
 export struct DeviceRow {
@@ -9,10 +9,14 @@ export struct DeviceRow {
     size: string,
     model: string,
     tran: string,
+    // Scannable (read-only) - true for every enumerated disk.
     eligible: bool,
+    // Allowed to be destructively rebuilt (USB, non-system) only.
+    can-rebuild: bool,
     is-system: bool,
     is-usb: bool,
     is-mounted: bool,
+    // Why the destructive rebuild is refused (empty when it is allowed).
     block-reason: string,
 }
 
@@ -196,13 +200,13 @@ export component AppWindow inherits Window {
                             Text {
                                 text: device.model + " (" + device.tran + ")";
                                 font-size: 12px;
-                                color: #bbbbbb;
+                                color: #dcdcdc;
                                 overflow: elide;
                             }
-                            if !device.eligible: Text {
+                            if !device.can-rebuild: Text {
                                 text: device.block-reason;
                                 font-size: 11px;
-                                color: #ff8a80;
+                                color: #ffcc80;
                             }
                         }
                     }
@@ -219,12 +223,12 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         spacing: 4px;
                         Text {
-                            text: root.has-selection() ? root.selected().path : "No eligible device selected";
+                            text: root.has-selection() ? root.selected().path : "No device selected";
                             font-weight: 700;
                         }
                         Text {
-                            text: root.has-selection() ? (root.selected().model + " - " + root.selected().size) : "Select a USB device from the list.";
-                            color: #bbbbbb;
+                            text: root.has-selection() ? (root.selected().model + " - " + root.selected().size) : "Select a disk from the list.";
+                            color: #dcdcdc;
                             wrap: word-wrap;
                         }
                     }
@@ -235,9 +239,9 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         spacing: 8px;
                         Text {
-                            text: "Two passes, both read-only: (1) reads every block with badblocks, then (2) mounts each filesystem read-only and reads every file end to end. No writes are ever made, so a failing drive stays intact and its data remains recoverable.";
+                            text: "Two passes, both read-only: (1) reads every block with badblocks, then (2) reads every file on the disk end to end. No writes are ever made, so a failing drive stays intact and its data remains recoverable. Safe on any disk, including a mounted system disk.";
                             font-size: 12px;
-                            color: #bbbbbb;
+                            color: #dcdcdc;
                             wrap: word-wrap;
                         }
                         Button {
@@ -253,9 +257,15 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         spacing: 8px;
                         Text {
-                            text: "ERASES the drive, tests it, and rebuilds a clean filesystem.";
+                            text: "ERASES the drive, tests it, and rebuilds a clean filesystem. USB, non-system disks only.";
                             font-size: 12px;
                             color: #ff8a80;
+                            wrap: word-wrap;
+                        }
+                        if root.has-selection() && !root.selected().can-rebuild: Text {
+                            text: root.selected().block-reason;
+                            font-size: 12px;
+                            color: #ffcc80;
                             wrap: word-wrap;
                         }
                         HorizontalLayout {
@@ -285,7 +295,7 @@ export component AppWindow inherits Window {
                         }
                         Button {
                             text: "Destructive rebuild...";
-                            enabled: root.has-selection() && !root.busy;
+                            enabled: root.has-selection() && root.selected().can-rebuild && !root.busy;
                             clicked => {
                                 root.ack-data = false;
                                 root.ack-device = false;
@@ -327,7 +337,7 @@ export component AppWindow inherits Window {
                     color: entry.level == 2 ? #ff5252
                          : entry.level == 1 ? #ffb300
                          : entry.level == 3 ? #69f0ae
-                         : #e0e0e0;
+                         : #f5f5f5;
                 }
             }
         }
@@ -341,10 +351,10 @@ export component AppWindow inherits Window {
         Rectangle {
             width: 520px;
             height: 320px;
-            background: #2b2b2b;
+            background: Palette.background;
             border-radius: 10px;
             border-width: 1px;
-            border-color: #555;
+            border-color: Palette.border;
 
             VerticalBox {
                 padding: 20px;
@@ -354,7 +364,7 @@ export component AppWindow inherits Window {
                     text: "Confirm destructive rebuild - step " + root.confirm-step + " of 3";
                     font-size: 18px;
                     font-weight: 700;
-                    color: #ff8a80;
+                    color: #d32f2f;
                 }
 
                 // Step 1: data-loss acknowledgement
@@ -362,6 +372,7 @@ export component AppWindow inherits Window {
                     spacing: 12px;
                     Text {
                         text: "This will PERMANENTLY ERASE all data on the selected drive. This cannot be undone.";
+                        color: Palette.foreground;
                         wrap: word-wrap;
                     }
                     CheckBox {
@@ -375,10 +386,11 @@ export component AppWindow inherits Window {
                     spacing: 12px;
                     Text {
                         text: "Confirm you are erasing the correct device:";
+                        color: Palette.foreground;
                         wrap: word-wrap;
                     }
                     Rectangle {
-                        background: #1e1e1e;
+                        background: Palette.alternate-background;
                         border-radius: 6px;
                         height: 80px;
                         VerticalLayout {
@@ -386,12 +398,13 @@ export component AppWindow inherits Window {
                             spacing: 4px;
                             Text {
                                 text: root.has-selection() ? root.selected().path : "";
+                                color: Palette.alternate-foreground;
                                 font-weight: 700;
                                 font-size: 16px;
                             }
                             Text {
                                 text: root.has-selection() ? (root.selected().model + " - " + root.selected().size) : "";
-                                color: #bbbbbb;
+                                color: Palette.alternate-foreground;
                             }
                         }
                     }
@@ -407,11 +420,12 @@ export component AppWindow inherits Window {
                     Text {
                         text: "Last chance. Clicking 'Erase and rebuild' begins the destructive process on " +
                               (root.has-selection() ? root.selected().path : "") + ".";
+                        color: Palette.foreground;
                         wrap: word-wrap;
                     }
                     Text {
                         text: "You will be prompted for authentication for each step.";
-                        color: #bbbbbb;
+                        color: Palette.foreground;
                         font-size: 12px;
                     }
                 }

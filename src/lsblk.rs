@@ -51,9 +51,11 @@ pub fn enumerate() -> Result<Vec<Device>> {
         }
     }
 
+    // Show rebuild-eligible (USB, non-system) disks first, then everything else
+    // (still scannable), each group sorted by name.
     devices.sort_by(|a, b| {
-        b.is_eligible()
-            .cmp(&a.is_eligible())
+        b.can_rebuild()
+            .cmp(&a.can_rebuild())
             .then(a.name.cmp(&b.name))
     });
     Ok(devices)
@@ -216,32 +218,36 @@ pub fn human_bytes(bytes: u64) -> String {
 mod tests {
     use super::*;
 
-    /// The core safety invariant: nothing classified as a system disk may ever
-    /// be reported as eligible for operations.
+    /// The core safety invariant: a system or non-USB disk must never be
+    /// rebuild-eligible (the destructive path). The read-only scan, by contrast,
+    /// is allowed on every enumerated disk.
     #[test]
-    fn system_disks_are_never_eligible() {
+    fn system_and_non_usb_disks_are_never_rebuildable() {
         let devices = enumerate().expect("enumerate should succeed on a Linux host");
         for d in &devices {
             eprintln!(
-                "{} usb={} system={} mounted={} eligible={} -> {:?}",
+                "{} usb={} system={} mounted={} can_scan={} can_rebuild={} -> {:?}",
                 d.path,
                 d.safety.is_usb,
                 d.safety.is_system,
                 d.safety.is_mounted,
-                d.is_eligible(),
-                d.block_reason()
+                d.can_scan(),
+                d.can_rebuild(),
+                d.rebuild_block_reason()
             );
+            // Every real disk is scannable (read-only is always safe).
+            assert!(d.can_scan(), "disk {} should be scannable", d.path);
             if d.safety.is_system {
                 assert!(
-                    !d.is_eligible(),
-                    "system disk {} must not be eligible",
+                    !d.can_rebuild(),
+                    "system disk {} must not be rebuildable",
                     d.path
                 );
             }
             if !d.safety.is_usb {
                 assert!(
-                    !d.is_eligible(),
-                    "non-USB disk {} must not be eligible",
+                    !d.can_rebuild(),
+                    "non-USB disk {} must not be rebuildable",
                     d.path
                 );
             }

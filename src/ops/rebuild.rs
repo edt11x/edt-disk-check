@@ -82,10 +82,11 @@ fn concise_reason(status: &ExitStatus, output: &[String]) -> String {
 }
 
 pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome {
-    // Final defensive safety guard - never operate on a system/non-USB disk.
-    if !device.is_eligible() {
+    // Final defensive safety guard - never destructively operate on a
+    // system/non-USB disk, regardless of what the UI allowed.
+    if !device.can_rebuild() {
         let reason = device
-            .block_reason()
+            .rebuild_block_reason()
             .unwrap_or_else(|| "ineligible device".to_string());
         ctx.error(format!("Refusing destructive rebuild: {reason}"));
         return fail("Blocked by safety guard.");

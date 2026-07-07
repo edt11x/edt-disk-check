@@ -1,11 +1,14 @@
 //! Non-destructive scan in two passes, both strictly read-only.
 //!
 //! Pass 1 reads every block with `badblocks -sv` (raw surface). Pass 2 mounts
-//! each filesystem read-only and reads every file end to end with `dd` to prove
-//! the data is retrievable through the filesystem. Neither pass writes to the
-//! device, so a failing drive stays intact and its data remains recoverable.
-//! (We deliberately do not offer `badblocks -n`, whose "non-destructive
-//! read-write" test still writes to every block.)
+//! each filesystem read-only and reads every file end to end (in-process) to
+//! prove the data is retrievable through the filesystem. Neither pass writes to
+//! the device, so a failing drive stays intact and its data remains
+//! recoverable. Because it never writes, the scan is safe on *any* disk,
+//! including a mounted system disk (the block scan passes `-f` so `badblocks`
+//! will run on a mounted device, and the file pass stays on the target
+//! filesystem). We deliberately do not offer `badblocks -n`, whose
+//! "non-destructive read-write" test still writes to every block.
 
 use crate::model::{Device, OpOutcome};
 
@@ -147,8 +150,12 @@ fn block_scan_pass(ctx: &OpContext, device: &Device) -> Pass1 {
     ctx.info("Pass 1/2: reading every block with badblocks (root required).");
     ctx.progress_detail(0.0, "Scanning blocks", "Starting badblocks");
 
+    // `-f` forces badblocks to run even when the device is mounted. This is only
+    // ever a read-only test (no `-w`), so forcing past the mount check is safe
+    // and is what lets us scan a mounted system disk.
     let args: Vec<String> = vec![
         "-sv".to_string(),
+        "-f".to_string(),
         "-b".to_string(),
         "4096".to_string(),
         device.path.clone(),

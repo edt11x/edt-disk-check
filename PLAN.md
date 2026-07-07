@@ -46,8 +46,14 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
 ## Key decisions
 
 - Privilege via per-operation `pkexec` (not a single root helper).
-- Safety gate: only USB + non-system disks; system detection follows LVM/LUKS.
+- Per-operation safety gate: read-only scan allowed on ANY disk (`can_scan`);
+  destructive rebuild only on USB + non-system (`can_rebuild`). System detection
+  follows LVM/LUKS. Scanning a mounted/system disk is safe: block pass uses
+  `badblocks -sv -f`, file pass stays on one filesystem (device-id check, no
+  crossing into /proc,/sys,/dev,/run or nested mounts).
 - Non-destructive scan is strictly read-only; `badblocks -n` not offered.
+- badblocks progress uses backspaces, not newlines: the streaming reader
+  interprets backspace runs as frame boundaries so live progress surfaces.
 - Commit convention: Conventional Commits; push directly to `main` (personal
   GitLab repo). No Jira ticket for this work.
 

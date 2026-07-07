@@ -4,7 +4,8 @@
 //! polkit prompt and runs the target binary as root. Tools like `badblocks`,
 //! `f3write` and `f3read` emit progress on stderr using carriage returns and
 //! backspaces rather than newlines, so we read output byte-wise and flush a
-//! "line" on any `\r`/`\n` boundary to drive a responsive progress bar.
+//! "line" on any `\r`/`\n` *or* backspace-run boundary (interpreting the
+//! backspaces as erases) to drive a responsive progress bar.
 
 use std::io::Read;
 use std::process::{Command, ExitStatus, Stdio};
@@ -106,42 +107,71 @@ pub fn run_streaming(
     Ok(RunResult { status, cancelled })
 }
 
-/// Spawn a thread that reads a stream byte-by-byte and forwards each `\r`/`\n`
-/// delimited chunk (with control characters stripped) to the channel.
+/// Spawn a thread that reads a stream byte-by-byte and forwards rendered
+/// "lines" to the channel.
+///
+/// Chunks are flushed on `\r`/`\n`, but also on backspace boundaries: some tools
+/// (notably `badblocks`) redraw an in-place progress meter using backspace
+/// characters and emit *no* newline until the operation finishes. Treating a
+/// backspace run as a frame boundary - and applying the erase so the buffer
+/// mirrors what a terminal would show - lets live progress surface instead of
+/// the UI appearing frozen for the whole scan.
 fn spawn_reader<R: Read + Send + 'static>(
     mut reader: R,
     tx: mpsc::Sender<String>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let mut buf = Vec::new();
+        let mut buf: Vec<u8> = Vec::new();
         let mut byte = [0u8; 1];
+        // True while consuming a run of backspaces, so a completed frame is
+        // emitted only once per run rather than on every backspace.
+        let mut erasing = false;
         loop {
             match reader.read(&mut byte) {
                 Ok(0) => break,
                 Ok(_) => {
                     let b = byte[0];
-                    if b == b'\n' || b == b'\r' {
-                        if !buf.is_empty() {
-                            let line = sanitize(&buf);
-                            if !line.trim().is_empty() && tx.send(line).is_err() {
+                    match b {
+                        b'\n' | b'\r' => {
+                            if !flush(&buf, &tx) {
                                 break;
                             }
                             buf.clear();
+                            erasing = false;
                         }
-                    } else {
-                        buf.push(b);
+                        0x08 => {
+                            if !erasing {
+                                if !flush(&buf, &tx) {
+                                    break;
+                                }
+                                erasing = true;
+                            }
+                            buf.pop();
+                        }
+                        _ => {
+                            buf.push(b);
+                            erasing = false;
+                        }
                     }
                 }
                 Err(_) => break,
             }
         }
-        if !buf.is_empty() {
-            let line = sanitize(&buf);
-            if !line.trim().is_empty() {
-                let _ = tx.send(line);
-            }
-        }
+        let _ = flush(&buf, &tx);
     })
+}
+
+/// Sanitize `buf` and send it as one chunk. Returns `false` only when the
+/// receiver has hung up (so the caller should stop reading).
+fn flush(buf: &[u8], tx: &mpsc::Sender<String>) -> bool {
+    if buf.is_empty() {
+        return true;
+    }
+    let line = sanitize(buf);
+    if line.trim().is_empty() {
+        return true;
+    }
+    tx.send(line).is_ok()
 }
 
 /// Convert raw bytes to a string, dropping backspaces and other control chars.
@@ -176,5 +206,30 @@ mod tests {
     fn sanitize_strips_control_chars() {
         assert_eq!(sanitize(b"hello\x08\x08world"), "helloworld");
         assert_eq!(sanitize(b"tab\there"), "tab\there");
+    }
+
+    #[test]
+    fn reader_surfaces_backspace_progress_frames() {
+        // Mimic badblocks: a newline preamble, then an in-place meter redrawn
+        // with backspaces and no newline until "done".
+        let mut data: Vec<u8> = Vec::new();
+        data.extend_from_slice(b"Checking blocks 0 to 99\n");
+        data.extend_from_slice(b"read-only test:  0.00% done, 0:00 elapsed");
+        data.extend(std::iter::repeat_n(0x08u8, 25));
+        data.extend_from_slice(b" 50.00% done, 0:05 elapsed");
+        data.extend(std::iter::repeat_n(0x08u8, 26));
+        data.extend_from_slice(b"done\n");
+
+        let (tx, rx) = mpsc::channel::<String>();
+        spawn_reader(std::io::Cursor::new(data), tx).join().unwrap();
+        let lines: Vec<String> = rx.iter().collect();
+
+        assert!(lines.iter().any(|l| l.contains("Checking blocks 0 to 99")));
+        // Both progress frames must surface (previously neither did until EOF).
+        let frames = lines.iter().filter(|l| l.contains("% done")).count();
+        assert!(
+            frames >= 2,
+            "expected >=2 progress frames, got {frames}: {lines:?}"
+        );
     }
 }

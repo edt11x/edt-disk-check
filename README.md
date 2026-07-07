@@ -7,30 +7,35 @@ native tools, requesting root per-operation via `pkexec` (polkit).
 
 ## Safety first
 
-- Only devices whose transport is **USB** and that are **not part of the running
-  system** can be selected. Internal/system disks are shown greyed-out and are
-  non-selectable.
+- The **destructive rebuild** is restricted to devices whose transport is
+  **USB** and that are **not part of the running system**. Internal/system disks
+  have the rebuild controls disabled and show why.
+- The **read-only scan** is allowed on **any** disk (it never writes), so you can
+  integrity-check an internal or system disk too.
 - The disk backing `/`, `/boot`, `/boot/efi` (including LVM-on-LUKS setups) is
   resolved via `findmnt` + `lsblk -s` and flagged as a system disk, in addition
   to a subtree mountpoint scan.
 - The destructive rebuild requires a three-step, click-to-acknowledge
-  confirmation and re-asserts device eligibility as a final guard before doing
+  confirmation and re-asserts rebuild eligibility as a final guard before doing
   anything.
 
 ## What it does
 
 **Read-only scan (default):** runs in two strictly read-only passes.
-1. **Block pass** - reads every block with `badblocks -sv`.
-2. **File pass** - mounts each filesystem on the device *read-only*, walks it
-   from the root, and reads every regular file end to end (in-process,
-   discarding the bytes). The live status shows each file as it is read. A
-   block can pass the raw scan yet be unreadable through the filesystem (or
-   vice-versa), so this proves the actual data is retrievable.
+1. **Block pass** - reads every block with `badblocks -sv -f` (the `-f` lets it
+   read a mounted device).
+2. **File pass** - reads every regular file on each filesystem end to end
+   (in-process, discarding the bytes), mounting *read-only* if not already
+   mounted. The walk stays on a single filesystem, so it never wanders into
+   `/proc`, `/sys`, `/dev`, or other mounts. The live status shows each file as
+   it is read. A block can pass the raw scan yet be unreadable through the
+   filesystem (or vice-versa), so this proves the actual data is retrievable.
 
 No writes are ever made to the device, so a failing drive stays intact and its
-data remains recoverable. (The write-based `badblocks -n` "non-destructive
-read-write" test is intentionally not offered, since it still writes to every
-block.)
+data remains recoverable. Because it never writes, the scan is safe on **any**
+disk - including a mounted system disk, so you can integrity-check an internal
+drive too. (The write-based `badblocks -n` "non-destructive read-write" test is
+intentionally not offered, since it still writes to every block.)
 
 **Destructive rebuild (gated):** mirrors the manual workflow:
 1. Unmount every mounted partition.
@@ -157,7 +162,8 @@ cargo test
 ```
 
 The suite covers the core safety invariant (no system/non-USB disk is ever
-reported as eligible, checked against the host's real block devices), lsblk JSON
+rebuild-eligible, while every disk is scannable, checked against the host's real
+block devices), lsblk JSON
 parsing, `badblocks` output parsing and progress tracking, filesystem-label
 sanitization, partition-path construction, `f3read` data-loss detection,
 kernel-log diagnostic filtering, mountpoint parsing, filesystem enumeration,

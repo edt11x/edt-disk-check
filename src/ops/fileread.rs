@@ -8,6 +8,7 @@
 //! is written: the filesystem is mounted `ro` and file contents are only read.
 
 use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -249,7 +250,17 @@ fn display_path(root: &str, path: &Path) -> String {
 
 /// Recursively collect regular files under `root`, skipping symlinks (matching
 /// `find -type f`) so we never follow links out of the mounted tree or loop.
+///
+/// The walk stays on a *single* filesystem: any entry whose device id differs
+/// from `root`'s is skipped. This is essential when the target is a system disk
+/// mounted at `/` - it keeps us out of `/proc`, `/sys`, `/dev`, `/run`, nested
+/// mounts, and even the USB stick itself, where reading pseudo-files could hang
+/// or never terminate. It also matches `find -xdev` semantics for data drives.
 fn walk_files(root: &Path) -> Vec<PathBuf> {
+    let root_dev = match std::fs::metadata(root) {
+        Ok(m) => m.dev(),
+        Err(_) => return Vec::new(),
+    };
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -263,6 +274,11 @@ fn walk_files(root: &Path) -> Vec<PathBuf> {
                 Ok(m) => m,
                 Err(_) => continue,
             };
+            // Stay on the same filesystem: a differing device id means a nested
+            // mount (procfs, sysfs, tmpfs, another disk, ...) - never descend.
+            if meta.dev() != root_dev {
+                continue;
+            }
             let ft = meta.file_type();
             if ft.is_symlink() {
                 continue;
