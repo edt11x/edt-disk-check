@@ -37,7 +37,10 @@ impl Device {
         if self.safety.is_system {
             Some("System disk - operations refused".to_string())
         } else if !self.safety.is_usb {
-            Some(format!("Not a USB device (transport: {})", self.display_tran()))
+            Some(format!(
+                "Not a USB device (transport: {})",
+                self.display_tran()
+            ))
         } else {
             None
         }
@@ -81,18 +84,10 @@ pub struct SafetyClass {
 /// The kind of operation the user requested.
 #[derive(Debug, Clone)]
 pub enum OpKind {
-    /// Non-destructive block scan.
-    Scan { mode: ScanMode },
+    /// Strictly read-only block scan (no writes).
+    Scan,
     /// Destructive test + reformat to a fresh filesystem.
     Rebuild(RebuildOptions),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScanMode {
-    /// `badblocks -sv`: read every block. Fully safe.
-    ReadOnly,
-    /// `badblocks -nsv`: non-destructive read-write test. Restores data.
-    NonDestructive,
 }
 
 #[derive(Debug, Clone)]
@@ -118,7 +113,11 @@ pub enum Update {
     Log(LogLine),
     /// Progress fraction in [0.0, 1.0], a short status phrase, and an optional
     /// granular detail line (e.g. processed/total block counts).
-    Progress { fraction: f32, phase: String, detail: String },
+    Progress {
+        fraction: f32,
+        phase: String,
+        detail: String,
+    },
     /// The current operation finished.
     Finished(OpOutcome),
 }
@@ -131,16 +130,28 @@ pub struct LogLine {
 
 impl LogLine {
     pub fn info(text: impl Into<String>) -> Self {
-        Self { level: LogLevel::Info, text: text.into() }
+        Self {
+            level: LogLevel::Info,
+            text: text.into(),
+        }
     }
     pub fn warn(text: impl Into<String>) -> Self {
-        Self { level: LogLevel::Warn, text: text.into() }
+        Self {
+            level: LogLevel::Warn,
+            text: text.into(),
+        }
     }
     pub fn error(text: impl Into<String>) -> Self {
-        Self { level: LogLevel::Error, text: text.into() }
+        Self {
+            level: LogLevel::Error,
+            text: text.into(),
+        }
     }
     pub fn success(text: impl Into<String>) -> Self {
-        Self { level: LogLevel::Success, text: text.into() }
+        Self {
+            level: LogLevel::Success,
+            text: text.into(),
+        }
     }
 }
 
@@ -154,9 +165,6 @@ pub enum LogLevel {
 
 #[derive(Debug, Clone)]
 pub struct OpOutcome {
-    /// Whether the operation completed successfully. Retained for callers/tests
-    /// that branch on the result.
-    #[allow(dead_code)]
     pub success: bool,
     pub summary: String,
 }

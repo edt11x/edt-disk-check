@@ -15,3 +15,12 @@ thiserror = "2"
 
 [build-dependencies]
 slint-build = "1.17"
+
+# Produce a single, self-contained release executable. The Slint UI is compiled
+# into the binary at build time, so the only runtime deps are system libraries
+# and the native tools the app shells out to.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

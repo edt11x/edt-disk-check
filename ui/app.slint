@@ -105,7 +105,7 @@ export component AppWindow inherits Window {
 
     // --- callbacks to Rust ---
     callback refresh();
-    callback scan(int /*index*/, bool /*non-destructive*/);
+    callback scan(int /*index*/);
     callback rebuild(int /*index*/, bool /*fat32*/, string /*label*/, bool /*surface*/, bool /*full-patterns*/);
     callback cancel-op();
 
@@ -231,22 +231,19 @@ export component AppWindow inherits Window {
                 }
 
                 GroupBox {
-                    title: "Non-destructive scan";
+                    title: "Read-only scan";
                     VerticalLayout {
                         spacing: 8px;
                         Text {
-                            text: "Tests every block for read (and optionally write) errors without erasing data.";
+                            text: "Reads every block to check for errors. No writes are ever made, so a failing drive stays intact and its data remains recoverable.";
                             font-size: 12px;
                             color: #bbbbbb;
                             wrap: word-wrap;
                         }
-                        nd-check := CheckBox {
-                            text: "Non-destructive read-write (slower, catches write faults)";
-                        }
                         Button {
-                            text: "Scan for errors (safe)";
+                            text: "Scan for errors (read-only)";
                             enabled: root.has-selection() && !root.busy;
-                            clicked => { root.scan(root.selected-index, nd-check.checked); }
+                            clicked => { root.scan(root.selected-index); }
                         }
                     }
                 }

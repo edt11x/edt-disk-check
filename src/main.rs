@@ -1,5 +1,6 @@
 //! USB Disk Checker - a Slint GUI that safely tests and rebuilds USB drives.
 
+mod diagnostics;
 mod lsblk;
 mod model;
 mod ops;
@@ -13,7 +14,7 @@ use std::time::Duration;
 
 use slint::{Model, ModelRc, SharedString, TimerMode, VecModel};
 
-use model::{Device, FsKind, OpKind, RebuildOptions, ScanMode, Update};
+use model::{Device, FsKind, OpKind, RebuildOptions, Update};
 
 slint::include_modules!();
 
@@ -26,7 +27,11 @@ struct AppState {
 
 impl AppState {
     fn new() -> Self {
-        Self { devices: Vec::new(), running: None, rx: None }
+        Self {
+            devices: Vec::new(),
+            running: None,
+            rx: None,
+        }
     }
 }
 
@@ -56,14 +61,9 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = ui.as_weak();
         let state = state.clone();
         let log_model = log_model.clone();
-        ui.on_scan(move |index, non_destructive| {
+        ui.on_scan(move |index| {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let mode = if non_destructive {
-                ScanMode::NonDestructive
-            } else {
-                ScanMode::ReadOnly
-            };
-            start_operation(&ui, &state, &log_model, index, OpKind::Scan { mode });
+            start_operation(&ui, &state, &log_model, index, OpKind::Scan);
         });
     }
 
@@ -114,8 +114,15 @@ fn refresh_devices(ui: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let devices = match lsblk::enumerate() {
         Ok(d) => d,
         Err(e) => {
-            let entry = LogEntry { text: format!("Failed to enumerate disks: {e}").into(), level: 2 };
-            if let Some(model) = ui.get_log_entries().as_any().downcast_ref::<VecModel<LogEntry>>() {
+            let entry = LogEntry {
+                text: format!("Failed to enumerate disks: {e}").into(),
+                level: 2,
+            };
+            if let Some(model) = ui
+                .get_log_entries()
+                .as_any()
+                .downcast_ref::<VecModel<LogEntry>>()
+            {
                 model.push(entry);
             }
             Vec::new()
@@ -201,7 +208,11 @@ fn drain_updates(
                         level: level_to_int(line.level),
                     });
                 }
-                Ok(Update::Progress { fraction, phase, detail }) => {
+                Ok(Update::Progress {
+                    fraction,
+                    phase,
+                    detail,
+                }) => {
                     ui.set_progress(fraction);
                     ui.set_phase(phase.clone().into());
                     let caption = if detail.is_empty() {

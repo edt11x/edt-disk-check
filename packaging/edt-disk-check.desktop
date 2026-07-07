@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=USB Disk Checker
+GenericName=USB Drive Tester
+Comment=Test USB drives for errors and rebuild them as clean exFAT/FAT32
+Exec=edt-disk-check
+Icon=drive-removable-media-usb
+Terminal=false
+Categories=System;Utility;HardwareSettings;
+Keywords=usb;disk;drive;format;badblocks;f3;exfat;fat32;test;
+StartupNotify=true

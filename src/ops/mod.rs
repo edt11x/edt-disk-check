@@ -2,12 +2,14 @@
 //! pipeline. Both report progress through an [`OpContext`] and honour a shared
 //! cancellation flag.
 
+pub mod badblocks;
 pub mod rebuild;
 pub mod scan;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use crate::model::{LogLine, OpOutcome, Update};
 
@@ -17,15 +19,26 @@ use crate::model::{LogLine, OpOutcome, Update};
 pub struct OpContext {
     tx: Sender<Update>,
     cancel: Arc<AtomicBool>,
+    /// Wall-clock time the operation started, used to scope kernel-log searches.
+    start: SystemTime,
 }
 
 impl OpContext {
     pub fn new(tx: Sender<Update>, cancel: Arc<AtomicBool>) -> Self {
-        Self { tx, cancel }
+        Self {
+            tx,
+            cancel,
+            start: SystemTime::now(),
+        }
     }
 
     pub fn cancel_flag(&self) -> &Arc<AtomicBool> {
         &self.cancel
+    }
+
+    /// When this operation started (captured at construction).
+    pub fn start_time(&self) -> SystemTime {
+        self.start
     }
 
     pub fn is_cancelled(&self) -> bool {

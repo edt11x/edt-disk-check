@@ -19,10 +19,11 @@ native tools, requesting root per-operation via `pkexec` (polkit).
 
 ## What it does
 
-**Non-destructive scan (default):** tests every block with `badblocks`.
-- Read-only (`badblocks -sv`) - completely safe.
-- Non-destructive read-write (`badblocks -nsv`) - writes and restores each
-  block, catching write-side/intermittent faults without losing data.
+**Read-only scan (default):** reads every block with `badblocks -sv`. No writes
+are ever made to the device, so a failing drive stays intact and its data
+remains recoverable. (The write-based `badblocks -n` "non-destructive
+read-write" test is intentionally not offered, since it still writes to every
+block.)
 
 **Destructive rebuild (gated):** mirrors the manual workflow:
 1. Unmount every mounted partition.
@@ -35,6 +36,48 @@ native tools, requesting root per-operation via `pkexec` (polkit).
 5. `mkfs.exfat` (or `mkfs.vfat -F 32`).
 6. End-to-end verify: mount via `udisksctl`, `f3write` then `f3read`, clean up
    `*.h2w`, `sync`, unmount.
+
+## Installing
+
+Prebuilt installers bundle the app and pull in every required tool
+automatically. Build them on a machine with the Rust toolchain:
+
+```bash
+packaging/make-dist.sh
+```
+
+This produces, in `dist/`:
+
+- `edt-disk-check_<ver>_<arch>.deb` - Debian/Ubuntu package.
+- `edt-disk-check-<ver>-linux-<arch>.tar.gz` - portable bundle for any distro.
+
+### Debian / Ubuntu (.deb)
+
+`apt` resolves and installs all dependencies (exfatprogs, dosfstools, f3,
+parted, udisks2, pkexec, GUI libraries, ...):
+
+```bash
+sudo apt install ./dist/edt-disk-check_<ver>_amd64.deb
+```
+
+### Any other distro (portable tarball)
+
+The bundled `install.sh` detects the package manager (apt / dnf / pacman /
+zypper), installs the dependencies, and places the prebuilt binary and desktop
+launcher:
+
+```bash
+tar xzf edt-disk-check-<ver>-linux-x86_64.tar.gz
+cd edt-disk-check-<ver>-linux-x86_64
+sudo ./install.sh            # add --skip-deps to install the app only
+```
+
+Uninstall with `sudo ./install.sh --uninstall` (or `sudo apt remove
+edt-disk-check` for the .deb).
+
+After installing, launch **USB Disk Checker** from your application menu or run
+`edt-disk-check`. Run it as your normal user; privileged steps prompt via
+pkexec.
 
 ## Requirements
 
@@ -52,10 +95,39 @@ sudo apt install exfatprogs dosfstools f3 util-linux parted udisks2 policykit-1
 
 ## Build & run
 
+Build a single self-contained release executable (the Slint UI is compiled into
+the binary; the only runtime dependencies are system libraries and the native
+tools listed above):
+
 ```bash
 cargo build --release
+./target/release/edt-disk-check
+```
+
+Or run directly during development:
+
+```bash
 cargo run --release
 ```
+
+The release profile enables LTO and strips symbols, producing one portable
+executable you can copy and run on any matching Linux desktop.
+
+## Failure diagnostics
+
+When a scan or rebuild fails (and it was not cancelled), the app automatically
+investigates the kernel log for clues, scoped to the device under test and to
+the time window since the test started:
+
+- It records the test start time and runs `journalctl -k --since <start>`
+  (falling back to `dmesg` if journalctl is unavailable).
+- It keeps log lines that mention the device (e.g. `sdb`, `[sdb]`, `sdb1`) or
+  match storage/USB fault keywords (I/O error, medium error, sense key, USB
+  disconnect, controller reset/timeout, etc.) and appends them to the log.
+
+Reading the kernel log usually requires root on modern distros
+(`kernel.dmesg_restrict=1`, journal ACLs), so this step also goes through
+`pkexec` and may prompt for authentication.
 
 ## Test
 
@@ -63,8 +135,45 @@ cargo run --release
 cargo test
 ```
 
-The tests assert the core safety invariant (no system/non-USB disk is ever
-reported as eligible) against the host's real block devices.
+The suite covers the core safety invariant (no system/non-USB disk is ever
+reported as eligible, checked against the host's real block devices), lsblk JSON
+parsing, `badblocks` output parsing and progress tracking, filesystem-label
+sanitization, partition-path construction, `f3read` data-loss detection, and
+kernel-log diagnostic filtering.
+
+## Project layout
+
+```
+src/
+  main.rs         Slint event loop + UI wiring
+  model.rs        UI-independent shared types
+  lsblk.rs        device enumeration + safety classification
+  privileged.rs   pkexec streaming command runner
+  diagnostics.rs  kernel-log investigation on failure
+  worker.rs       background op orchestration
+  ops/
+    mod.rs        OpContext (log/progress/cancel/start-time)
+    badblocks.rs  shared badblocks parsing + progress tracker
+    scan.rs       read-only scan
+    rebuild.rs    destructive test + reformat pipeline
+ui/app.slint      the entire UI
+packaging/        desktop entry, build-deb.sh, make-dist.sh
+install.sh        universal installer
+```
+
+See [DESIGN.md](DESIGN.md) for architecture and rationale, [PLAN.md](PLAN.md)
+for session memory/status, and [TODO.md](TODO.md) for next steps.
+
+## Development workflows
+
+Two reusable Cursor workflows live under `.cursor/` (as skills and commands):
+
+- **Build and Install Workflow** - run/expand tests, lint (fmt/clippy/
+  shellcheck), de-duplicate, clean build, and build installers.
+- **Commit Workflow** - review state, update CLI help/docs/memory files, stage,
+  write a Conventional Commits message, commit, and push.
+
+Invoke them by asking Cursor to run the named workflow.
 
 ## Notes
 

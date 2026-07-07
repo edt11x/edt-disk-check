@@ -1,0 +1,72 @@
+---
+name: commit-workflow
+description: >-
+  Prepare the edt-disk-check project for a commit and push: review state, update
+  CLI help and docs, refresh memory/plan files, stage the right files, write a
+  Conventional Commits message, commit, and push to the current remote branch.
+  Use when the user asks to run the "commit workflow", commit and push, or
+  prepare this project for a commit.
+disable-model-invocation: true
+---
+
+# Commit Workflow
+
+Prepare and land a commit for `edt-disk-check`. Do NOT guess about intent; if
+anything is ambiguous (branch strategy, whether to push, message convention),
+ask first.
+
+```
+Progress:
+- [ ] 1. Review state
+- [ ] 2. CLI help
+- [ ] 3. .gitignore
+- [ ] 4. Memory/plan files
+- [ ] 5. README
+- [ ] 6. Stage
+- [ ] 7. Commit
+- [ ] 8. Push
+```
+
+## 1. Review state
+- Run `git status` and `git diff --stat`. Understand what changed and why.
+
+## 2. CLI help
+- If an executable script changed (`install.sh`, `packaging/*.sh`), verify its
+  `--help`/usage text and header comments still match its behavior; update them.
+- The GUI binary has no CLI flags; nothing to update there.
+
+## 3. .gitignore
+- Ensure build outputs stay untracked: `/target` and `/dist` must be ignored.
+  Update `.gitignore` before staging if it is missing entries.
+
+## 4. Memory/plan files
+- Update `PLAN.md`, `DESIGN.md`, and `TODO.md` to reflect what was done this
+  session, key decisions, known issues, and next steps.
+
+## 5. README
+- Update `README.md` for any new features, setup steps, usage, dependencies, or
+  structure changes.
+
+## 6. Stage
+- `git add` the source, configs, docs, scripts, packaging, and `.cursor/`
+  workflow files. Never stage `target/`, `dist/`, secrets, or `.env`.
+
+## 7. Commit
+- Use Conventional Commits: an imperative subject `<type>[scope]: summary`
+  (<=72 chars), a blank line, then a body explaining what and why. Types:
+  feat, fix, chore, docs, refactor, test, build.
+- Reference GitLab issues as `#<number>` when applicable.
+- Pass the message via a heredoc.
+
+**Example:**
+```
+feat(installer): add .deb and universal install.sh
+
+Ship a prebuilt binary via an apt-resolvable .deb and a distro-agnostic
+install.sh; both pull in the native tool dependencies.
+```
+
+## 8. Push
+- Push to the current upstream branch: `git push`. If no upstream is set,
+  `git push --set-upstream origin <current-branch>`.
+- Do not force-push. Report the resulting commit hash and remote branch.

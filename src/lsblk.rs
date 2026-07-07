@@ -51,7 +51,11 @@ pub fn enumerate() -> Result<Vec<Device>> {
         }
     }
 
-    devices.sort_by(|a, b| b.is_eligible().cmp(&a.is_eligible()).then(a.name.cmp(&b.name)));
+    devices.sort_by(|a, b| {
+        b.is_eligible()
+            .cmp(&a.is_eligible())
+            .then(a.name.cmp(&b.name))
+    });
     Ok(devices)
 }
 
@@ -124,7 +128,9 @@ fn build_device(node: &Value, system_disks: &HashSet<String>) -> Device {
     let is_mounted = !mounted_partitions.is_empty();
 
     let is_system = system_disks.contains(&name)
-        || subtree_mountpoints.iter().any(|mp| is_system_mountpoint(mp));
+        || subtree_mountpoints
+            .iter()
+            .any(|mp| is_system_mountpoint(mp));
 
     Device {
         path,
@@ -134,17 +140,17 @@ fn build_device(node: &Value, system_disks: &HashSet<String>) -> Device {
         vendor,
         tran,
         mounted_partitions,
-        safety: SafetyClass { is_usb, is_system, is_mounted },
+        safety: SafetyClass {
+            is_usb,
+            is_system,
+            is_mounted,
+        },
     }
 }
 
 /// Recursively walk a device node collecting mounted partitions, the first
 /// partition node, and every mountpoint seen in the subtree.
-fn collect_tree(
-    node: &Value,
-    mounted: &mut Vec<MountedPartition>,
-    mountpoints: &mut Vec<String>,
-) {
+fn collect_tree(node: &Value, mounted: &mut Vec<MountedPartition>, mountpoints: &mut Vec<String>) {
     if let Some(children) = node.get("children").and_then(Value::as_array) {
         for child in children {
             let cpath = get_str(child, "path")
@@ -153,7 +159,10 @@ fn collect_tree(
             if let Some(mp) = get_str(child, "mountpoint") {
                 if !mp.is_empty() {
                     mountpoints.push(mp.clone());
-                    mounted.push(MountedPartition { path: cpath.clone(), mountpoint: mp });
+                    mounted.push(MountedPartition {
+                        path: cpath.clone(),
+                        mountpoint: mp,
+                    });
                 }
             }
 
@@ -184,6 +193,25 @@ fn get_u64(node: &Value, key: &str) -> u64 {
     }
 }
 
+/// Format a byte count as a compact human-readable size using 1024-based units.
+pub fn human_bytes(bytes: u64) -> String {
+    if bytes == 0 {
+        return "0B".to_string();
+    }
+    const UNITS: &[&str] = &["B", "K", "M", "G", "T", "P"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes}B")
+    } else {
+        format!("{value:.1}{}", UNITS[unit])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,10 +232,18 @@ mod tests {
                 d.block_reason()
             );
             if d.safety.is_system {
-                assert!(!d.is_eligible(), "system disk {} must not be eligible", d.path);
+                assert!(
+                    !d.is_eligible(),
+                    "system disk {} must not be eligible",
+                    d.path
+                );
             }
             if !d.safety.is_usb {
-                assert!(!d.is_eligible(), "non-USB disk {} must not be eligible", d.path);
+                assert!(
+                    !d.is_eligible(),
+                    "non-USB disk {} must not be eligible",
+                    d.path
+                );
             }
         }
     }
@@ -219,23 +255,35 @@ mod tests {
         assert_eq!(human_bytes(1024), "1.0K");
         assert_eq!(human_bytes(1024 * 1024), "1.0M");
     }
-}
 
-/// Format a byte count as a compact human-readable size using 1024-based units.
-pub fn human_bytes(bytes: u64) -> String {
-    if bytes == 0 {
-        return "0B".to_string();
+    #[test]
+    fn json_helpers_tolerate_lsblk_version_differences() {
+        // lsblk emits SIZE as a number with --bytes but as a string otherwise;
+        // MOUNTPOINT/MODEL can be null. The helpers must cope with all of these.
+        let node = serde_json::json!({
+            "name": "sdb",
+            "size": 15678544896u64,
+            "size_str": "14.6G",
+            "model": null,
+            "empty": ""
+        });
+        assert_eq!(get_str(&node, "name"), Some("sdb".to_string()));
+        assert_eq!(get_str(&node, "model"), None);
+        assert_eq!(get_str(&node, "empty"), None);
+        assert_eq!(get_str(&node, "missing"), None);
+        assert_eq!(get_u64(&node, "size"), 15678544896);
+
+        let string_size = serde_json::json!({ "size": "12345" });
+        assert_eq!(get_u64(&string_size, "size"), 12345);
+        assert_eq!(get_u64(&string_size, "missing"), 0);
     }
-    const UNITS: &[&str] = &["B", "K", "M", "G", "T", "P"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes}B")
-    } else {
-        format!("{value:.1}{}", UNITS[unit])
+
+    #[test]
+    fn system_mountpoints_are_recognized() {
+        assert!(is_system_mountpoint("/"));
+        assert!(is_system_mountpoint("/boot"));
+        assert!(is_system_mountpoint("[SWAP]"));
+        assert!(!is_system_mountpoint("/media/user/USBDRIVE"));
+        assert!(!is_system_mountpoint(""));
     }
 }

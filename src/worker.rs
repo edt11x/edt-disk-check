@@ -21,7 +21,8 @@ pub struct RunningOp {
 impl RunningOp {
     /// Signal the operation to stop as soon as it can.
     pub fn cancel(&self) {
-        self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -41,12 +42,20 @@ pub fn start(device: Device, op: OpKind, tx: Sender<Update>) -> RunningOp {
 
     let handle = thread::spawn(move || {
         let ctx = OpContext::new(tx, ctx_cancel);
-        let outcome = match op {
-            OpKind::Scan { mode } => ops::scan::run(&ctx, &device, mode),
-            OpKind::Rebuild(opts) => ops::rebuild::run(&ctx, &device, &opts),
+        let outcome = match &op {
+            OpKind::Scan => ops::scan::run(&ctx, &device),
+            OpKind::Rebuild(opts) => ops::rebuild::run(&ctx, &device, opts),
         };
+        // On a genuine failure (not a user cancellation), search the kernel log
+        // for clues about why the device misbehaved.
+        if !outcome.success && !ctx.is_cancelled() {
+            crate::diagnostics::investigate_failure(&ctx, &device);
+        }
         ctx.finish(outcome);
     });
 
-    RunningOp { cancel, handle: Some(handle) }
+    RunningOp {
+        cancel,
+        handle: Some(handle),
+    }
 }

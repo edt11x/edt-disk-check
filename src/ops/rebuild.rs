@@ -23,7 +23,9 @@ use super::OpContext;
 pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome {
     // Final defensive safety guard - never operate on a system/non-USB disk.
     if !device.is_eligible() {
-        let reason = device.block_reason().unwrap_or_else(|| "ineligible device".to_string());
+        let reason = device
+            .block_reason()
+            .unwrap_or_else(|| "ineligible device".to_string());
         ctx.error(format!("Refusing destructive rebuild: {reason}"));
         return fail("Blocked by safety guard.");
     }
@@ -84,7 +86,12 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
     if !step(
         ctx,
         "parted",
-        &[device.path.clone(), "--script".into(), "mklabel".into(), "msdos".into()],
+        &[
+            device.path.clone(),
+            "--script".into(),
+            "mklabel".into(),
+            "msdos".into(),
+        ],
         "parted mklabel",
     ) {
         return fail("parted mklabel failed.");
@@ -125,7 +132,13 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
         FsKind::Fat32 => step(
             ctx,
             "mkfs.vfat",
-            &["-F".into(), "32".into(), "-n".into(), label.clone(), part.clone()],
+            &[
+                "-F".into(),
+                "32".into(),
+                "-n".into(),
+                label.clone(),
+                part.clone(),
+            ],
             "mkfs.vfat",
         ),
     };
@@ -190,7 +203,10 @@ fn unmount_all(ctx: &OpContext, device: &Device) -> bool {
             Ok(r) if r.cancelled => return false,
             Ok(_) => {
                 // umount can fail if already unmounted; re-check by trying lazy unmount.
-                ctx.warn(format!("Initial umount of {} failed; retrying with udisks.", mp.path));
+                ctx.warn(format!(
+                    "Initial umount of {} failed; retrying with udisks.",
+                    mp.path
+                ));
                 let res2 = privileged::run_streaming(
                     "udisksctl",
                     &["unmount".into(), "-b".into(), mp.path.clone()],
@@ -220,12 +236,19 @@ enum ProbeResult {
 }
 
 fn f3probe(ctx: &OpContext, device: &Device) -> ProbeResult {
-    ctx.info(format!("Running f3probe (destructive) on {}...", device.path));
+    ctx.info(format!(
+        "Running f3probe (destructive) on {}...",
+        device.path
+    ));
     let mut fake = false;
     let mut real = false;
     let res = privileged::run_streaming(
         "f3probe",
-        &["--destructive".into(), "--time-ops".into(), device.path.clone()],
+        &[
+            "--destructive".into(),
+            "--time-ops".into(),
+            device.path.clone(),
+        ],
         true,
         ctx.cancel_flag(),
         |line| {
@@ -270,50 +293,28 @@ fn surface_test(ctx: &OpContext, device: &Device, full_patterns: bool) -> bool {
 
     ctx.info(format!(
         "Running destructive badblocks surface test ({}). This can take a long time.",
-        if full_patterns { "4 patterns" } else { "1 random pass" }
+        if full_patterns {
+            "4 patterns"
+        } else {
+            "1 random pass"
+        }
     ));
 
     let mut bad_count: Option<u64> = None;
-    let mut total_blocks: Option<u64> = None;
-    let re_pct = regex::Regex::new(r"(\d+(?:\.\d+)?)% done").unwrap();
-    let re_bad = regex::Regex::new(r"(\d+)\s+bad blocks? found").unwrap();
-    let re_total = regex::Regex::new(r"(?:Checking blocks|From block)\s+\d+\s+to\s+(\d+)").unwrap();
+    let mut progress = crate::ops::badblocks::ProgressTracker::new();
 
-    let res = privileged::run_streaming(
-        "badblocks",
-        &args,
-        true,
-        ctx.cancel_flag(),
-        |line| {
-            if let Some(c) = re_total.captures(line) {
-                total_blocks = c[1].parse::<u64>().ok().map(|n| n + 1);
-            }
-            if let Some(c) = re_pct.captures(line) {
-                if let Ok(p) = c[1].parse::<f32>() {
-                    let detail = match total_blocks {
-                        Some(total) => {
-                            let done = ((p as f64 / 100.0) * total as f64).round() as u64;
-                            format!(
-                                "{} / {} blocks ({:.1}%)",
-                                crate::ops::scan::group_thousands(done),
-                                crate::ops::scan::group_thousands(total),
-                                p
-                            )
-                        }
-                        None => format!("{p:.1}%"),
-                    };
-                    // Map surface-test progress into the 0.15..0.55 band.
-                    ctx.progress_detail(0.15 + (p / 100.0) * 0.40, "Surface test", detail);
-                }
-            }
-            if let Some(c) = re_bad.captures(line) {
-                bad_count = c[1].parse::<u64>().ok();
-            }
-            if !line.contains("% done") {
-                ctx.info(line.to_string());
-            }
-        },
-    );
+    let res = privileged::run_streaming("badblocks", &args, true, ctx.cancel_flag(), |line| {
+        if let Some((fraction, detail)) = progress.observe(line) {
+            // Map surface-test progress into the 0.15..0.55 band.
+            ctx.progress_detail(0.15 + fraction * 0.40, "Surface test", detail);
+        }
+        if let Some(n) = crate::ops::badblocks::parse_bad_count(line) {
+            bad_count = Some(n);
+        }
+        if !crate::ops::badblocks::is_progress_line(line) {
+            ctx.info(line.to_string());
+        }
+    });
 
     match res {
         Ok(r) if r.cancelled => false,
@@ -336,15 +337,13 @@ fn surface_test(ctx: &OpContext, device: &Device, full_patterns: bool) -> bool {
 
 fn step(ctx: &OpContext, program: &str, args: &[String], phase: &str) -> bool {
     ctx.info(format!("$ {program} {}", args.join(" ")));
-    let res = privileged::run_streaming(
-        program,
-        args,
-        true,
-        ctx.cancel_flag(),
-        |line| ctx.info(line.to_string()),
-    );
+    let res = privileged::run_streaming(program, args, true, ctx.cancel_flag(), |line| {
+        ctx.info(line.to_string())
+    });
     match res {
-        Ok(RunResult { cancelled: true, .. }) => {
+        Ok(RunResult {
+            cancelled: true, ..
+        }) => {
             ctx.warn(format!("{phase} cancelled."));
             false
         }
@@ -552,10 +551,69 @@ fn sanitize_label(label: &str) -> String {
 }
 
 fn fail(msg: &str) -> OpOutcome {
-    OpOutcome { success: false, summary: msg.to_string() }
+    OpOutcome {
+        success: false,
+        summary: msg.to_string(),
+    }
 }
 
 fn cancelled(ctx: &OpContext) -> OpOutcome {
     ctx.warn("Operation cancelled by user.");
-    OpOutcome { success: false, summary: "Cancelled.".to_string() }
+    OpOutcome {
+        success: false,
+        summary: "Cancelled.".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partition_path_handles_sd_and_nvme() {
+        assert_eq!(partition_path("/dev/sda", 1), "/dev/sda1");
+        assert_eq!(partition_path("/dev/sdb", 2), "/dev/sdb2");
+        assert_eq!(partition_path("/dev/nvme0n1", 1), "/dev/nvme0n1p1");
+        assert_eq!(partition_path("/dev/mmcblk0", 1), "/dev/mmcblk0p1");
+    }
+
+    #[test]
+    fn sanitize_label_uppercases_and_truncates() {
+        assert_eq!(sanitize_label("usbdrive"), "USBDRIVE");
+        assert_eq!(sanitize_label("My Drive!"), "MYDRIVE");
+        assert_eq!(sanitize_label("   "), "USBDRIVE");
+        assert_eq!(sanitize_label(""), "USBDRIVE");
+        assert_eq!(sanitize_label("keep_dash-1"), "KEEP_DASH-1");
+    }
+
+    #[test]
+    fn sanitize_label_truncates_to_11_chars_keeping_allowed_punctuation() {
+        // Spaces/punctuation are stripped, but '-' and '_' are kept, then the
+        // result is truncated to 11 characters (FAT tooling limit).
+        assert_eq!(sanitize_label("way-too-long-label-name"), "WAY-TOO-LON");
+        assert_eq!(sanitize_label("EXACTLY_11X"), "EXACTLY_11X");
+        assert_eq!(sanitize_label("EXACTLY_11XY"), "EXACTLY_11X");
+        assert_eq!(sanitize_label("abcdefghijk"), "ABCDEFGHIJK");
+    }
+
+    #[test]
+    fn sanitize_label_strips_non_ascii_and_symbols() {
+        assert_eq!(sanitize_label("café*drive"), "CAFDRIVE");
+        assert_eq!(sanitize_label("a b c"), "ABC");
+        // A label with nothing usable falls back to the default.
+        assert_eq!(sanitize_label("***"), "USBDRIVE");
+        assert_eq!(sanitize_label("日本語"), "USBDRIVE");
+    }
+
+    #[test]
+    fn line_reports_loss_detects_nonzero_sectors() {
+        assert!(line_reports_loss("  Data LOST: 1.00 MB (2048 sectors)"));
+        assert!(line_reports_loss(
+            "       Corrupted: 512.00 KB (1024 sectors)"
+        ));
+        assert!(line_reports_loss("     Overwritten: 4.00 KB (8 sectors)"));
+        assert!(!line_reports_loss("  Data LOST: 0.00 Byte (0 sectors)"));
+        assert!(!line_reports_loss("  Data OK: 28.50 GB (59768832 sectors)"));
+        assert!(!line_reports_loss("Free space: 28.50 GB"));
+    }
 }
