@@ -25,8 +25,14 @@ use super::OpContext;
 
 /// Log a detailed, actionable report when a privileged tool fails: its exit
 /// status, the tail of its own output, and a hint for common exit codes. This
-/// turns a bare "step failed" into something the user can act on.
-fn report_tool_failure(ctx: &OpContext, tool: &str, status: &ExitStatus, output: &[String]) {
+/// turns a bare "step failed" into something the user can act on. Returns a
+/// concise one-line reason suitable for the operation summary.
+fn report_tool_failure(
+    ctx: &OpContext,
+    tool: &str,
+    status: &ExitStatus,
+    output: &[String],
+) -> String {
     ctx.error(format!("{tool} failed ({status})."));
     let tail: Vec<&String> = output.iter().rev().take(12).collect();
     if tail.is_empty() {
@@ -42,6 +48,36 @@ fn report_tool_failure(ctx: &OpContext, tool: &str, status: &ExitStatus, output:
     }
     if let Some(hint) = privileged::exit_hint(status) {
         ctx.warn(format!("Hint: {hint}"));
+    }
+    concise_reason(status, output)
+}
+
+/// Distil a one-line failure reason from a tool's exit status and output: prefer
+/// a captured error-ish line, else map the common exit codes, else the raw code.
+fn concise_reason(status: &ExitStatus, output: &[String]) -> String {
+    let error_markers = [
+        "error",
+        "cannot",
+        "can't",
+        "no such",
+        "not found",
+        "denied",
+        "read-only",
+        "permission",
+        "busy",
+        "failed",
+    ];
+    if let Some(line) = output.iter().rev().find(|l| {
+        let low = l.to_lowercase();
+        error_markers.iter().any(|m| low.contains(m))
+    }) {
+        return line.trim().to_string();
+    }
+    match status.code() {
+        Some(126) => "authentication was dismissed or denied (exit 126)".to_string(),
+        Some(127) => "command not found - is the `f3` package installed? (exit 127)".to_string(),
+        Some(c) => format!("exit code {c}"),
+        None => "terminated by a signal".to_string(),
     }
 }
 
@@ -79,7 +115,7 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
             );
             return fail("Counterfeit flash detected by f3probe.");
         }
-        ProbeResult::Failed => return fail("f3probe failed; aborting."),
+        ProbeResult::Failed(reason) => return fail(&format!("f3probe failed: {reason}")),
         ProbeResult::Cancelled => return cancelled(ctx),
         ProbeResult::Real => {}
     }
@@ -323,11 +359,31 @@ fn unmount_all(ctx: &OpContext, device: &Device) -> bool {
 enum ProbeResult {
     Real,
     Fake,
-    Failed,
+    Failed(String),
     Cancelled,
 }
 
 fn f3probe(ctx: &OpContext, device: &Device) -> ProbeResult {
+    // Pre-flight checks that catch the common causes of an immediate failure and
+    // explain them precisely, before we even launch f3probe.
+    if !Path::new(&device.path).exists() {
+        let msg = format!(
+            "{} no longer exists - the drive may have been unplugged or dropped off the USB bus.",
+            device.path
+        );
+        ctx.error(msg);
+        return ProbeResult::Failed("device node is gone (unplugged?)".to_string());
+    }
+    if is_write_protected(&device.path) {
+        ctx.error(format!(
+            "{} reports read-only (write-protected). f3probe writes to the drive, so it cannot run. \
+             Check for a physical write-protect switch, or the drive's controller may have gone \
+             read-only because it is failing.",
+            device.path
+        ));
+        return ProbeResult::Failed("device is write-protected (read-only)".to_string());
+    }
+
     ctx.info(format!(
         "Running f3probe (destructive) on {}...",
         device.path
@@ -370,20 +426,32 @@ fn f3probe(ctx: &OpContext, device: &Device) -> ProbeResult {
             }
         }
         Ok(r) => {
-            report_tool_failure(ctx, "f3probe", &r.status, &output);
+            let reason = report_tool_failure(ctx, "f3probe", &r.status, &output);
             ctx.error(
                 "f3probe could not validate the drive, so the rebuild cannot safely continue. \
                  The kernel-log investigation below may show why the device misbehaved.",
             );
-            ProbeResult::Failed
+            ProbeResult::Failed(reason)
         }
         Err(e) => {
             ctx.error(format!(
                 "Could not launch f3probe: {e}. Is the `f3` package installed and on PATH?"
             ));
-            ProbeResult::Failed
+            ProbeResult::Failed(format!("could not launch f3probe ({e})"))
         }
     }
+}
+
+/// Whether the block device reports itself read-only, via unprivileged
+/// `lsblk -ndo RO`. Returns false if the query cannot be run.
+fn is_write_protected(path: &str) -> bool {
+    std::process::Command::new("lsblk")
+        .args(["-ndo", "RO", path])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+        .unwrap_or(false)
 }
 
 fn surface_test(ctx: &OpContext, device: &Device, full_patterns: bool) -> bool {
@@ -696,6 +764,30 @@ mod tests {
         // A label with nothing usable falls back to the default.
         assert_eq!(sanitize_label("***"), "USBDRIVE");
         assert_eq!(sanitize_label("日本語"), "USBDRIVE");
+    }
+
+    #[test]
+    fn concise_reason_prefers_error_line_then_exit_code() {
+        use std::os::unix::process::ExitStatusExt;
+        let ok_status = ExitStatus::from_raw(1 << 8);
+
+        // A captured error-ish line wins.
+        let out = vec![
+            "Probing...".to_string(),
+            "f3probe: Can't open device: Read-only file system".to_string(),
+        ];
+        assert_eq!(
+            concise_reason(&ok_status, &out),
+            "f3probe: Can't open device: Read-only file system"
+        );
+
+        // No error line -> map common codes.
+        assert!(concise_reason(&ExitStatus::from_raw(127 << 8), &[]).contains("command not found"));
+        assert!(concise_reason(&ExitStatus::from_raw(126 << 8), &[]).contains("126"));
+        assert_eq!(
+            concise_reason(&ExitStatus::from_raw(3 << 8), &[]),
+            "exit code 3"
+        );
     }
 
     #[test]

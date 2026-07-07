@@ -1,0 +1,295 @@
+# edt-disk-check — Specification
+
+Authoritative functional specification for **edt-disk-check** (product name:
+"USB Disk Checker"). This document is the behavioral contract: the *what* and the
+*why*. For the *how* (architecture, module wiring) see `DESIGN.md`; for session
+status and decisions see `PLAN.md`; for next steps see `TODO.md`.
+
+Another engineer or model should be able to continue the work from this file plus
+the source tree. Keep this file in sync when behavior changes (it is a step of
+the Commit Workflow).
+
+---
+
+## 1. Purpose
+
+A graphical Linux application that:
+1. Tests USB flash drives for read errors and intermittent behavior **without
+   writing to them** (so a failing drive stays recoverable).
+2. Optionally, and only behind explicit multi-step confirmation, **destructively
+   rebuilds** a USB drive as a clean exFAT (or FAT32) filesystem, testing it
+   thoroughly in the process.
+
+The GUI is written in Rust + [Slint](https://slint.dev). It stays unprivileged
+and shells out to native Linux tools, escalating per-operation via `pkexec`.
+
+---
+
+## 2. Platform & runtime requirements
+
+- **OS:** Linux (developed/tested on Debian 12, kernel 6.1). exFAT needs kernel
+  ≥ 5.4.
+- **Toolchain:** Rust edition 2021, Cargo.
+- **Runtime:** a running polkit agent (for graphical `pkexec` prompts) and these
+  tools on `PATH`: `lsblk`, `findmnt`, `umount`, `udisksctl`, `wipefs`, `parted`,
+  `badblocks`, `f3probe`, `f3write`, `f3read`, `mkfs.exfat`, `mkfs.vfat`,
+  `fsck.exfat`, `fsck.vfat`, `journalctl`/`dmesg`, `date`, `sync`, `udevadm`.
+- Crate deps: `slint` 1.17, `serde`, `serde_json`, `regex`, `anyhow`,
+  `thiserror`; build-dep `slint-build` 1.17.
+
+---
+
+## 3. Safety requirements (non-negotiable invariants)
+
+These are the most important requirements. Any change MUST preserve them, and
+they MUST remain covered by tests.
+
+- **S1 — Only USB, non-system disks are operable.** A device is *eligible* iff
+  `is_usb && !is_system`. Everything else (internal disks, the disk backing the
+  running OS, non-USB transports) is non-selectable in the UI and rejected again
+  inside the operation as a final guard.
+- **S2 — System-disk detection is conservative.** The disk backing `/`, `/boot`,
+  `/boot/efi`, `/home`, `/var`, `/usr` is resolved through mount → partition →
+  parent-disk (including LVM-on-LUKS chains) and flagged as a system disk. When
+  in doubt, classify as system (i.e. refuse).
+- **S3 — The read-only scan never writes.** Both scan passes are strictly read
+  only. `badblocks -n` (write-based "non-destructive") is intentionally NOT
+  offered.
+- **S4 — Destructive actions are gated.** The rebuild requires a 3-step,
+  click-to-acknowledge confirmation, and the pipeline halts immediately if
+  `f3probe` reports counterfeit/fake-capacity flash.
+- **S5 — Device nodes are never string-built for targeting.** Paths come
+  verbatim from `lsblk`. (Partition child paths are derived only for the freshly
+  created partition during rebuild.)
+- **S6 — Least privilege.** The GUI process runs unprivileged; only individual
+  external commands are elevated via `pkexec`.
+
+---
+
+## 4. Functional requirements
+
+### 4.1 Device enumeration & classification
+- Enumerate whole disks with:
+  `lsblk --json --bytes -o NAME,PATH,SIZE,MODEL,TRAN,TYPE,MOUNTPOINT,RM,HOTPLUG,RO,VENDOR`.
+- For each `type == "disk"` compute `SafetyClass { is_usb, is_system, is_mounted }`.
+  - `is_usb`: transport is `usb`.
+  - `is_system`: any partition in the disk's subtree is a system mountpoint, or
+    the disk backs a system mountpoint per the mount→disk resolution.
+  - `is_mounted`: any partition currently mounted.
+- Sort eligible devices first, then by name.
+- Enumeration is unprivileged and may run at startup and on demand ("Refresh").
+
+### 4.2 Read-only scan (two passes)
+Runs on the worker thread; overall progress bar split 0.0–0.5 / 0.5–1.0.
+
+- **Pass 1 — block scan.** `badblocks -sv -b 4096 <device>` via `pkexec`. Parse
+  `X% done` and the `Checking blocks 0 to N` preamble to show
+  `processed / total blocks (percent)`. Collect bad-block LBAs and the
+  `N bad blocks found` summary. Progress mapped to 0.0–0.5.
+- **Pass 2 — file read.** Prove every file is retrievable through the
+  filesystem:
+  1. Enumerate filesystems on the device with
+     `lsblk --json -o PATH,TYPE,FSTYPE <device>`; include `part`/`disk` nodes
+     with a non-empty fstype, excluding `swap`, `crypto_LUKS`, `LVM2_member`,
+     `linux_raid_member`.
+  2. For each: if already mounted (per `findmnt`), read it in place; else mount
+     read-only via `udisksctl mount -b <part> -o ro` and remember to unmount it
+     afterward.
+  3. Walk each mountpoint from the root, collecting regular files (skip symlinks,
+     like `find -type f`).
+  4. Read each file end to end **in-process** (Rust `File::read`, 1 MiB chunks,
+     bytes discarded). Show each file path in the live status. Check the cancel
+     flag between chunks.
+  5. Classify read failures: EIO (`raw_os_error == 5`) or any other read error =
+     **media fault**; `PermissionDenied`/`NotFound` = **non-media** (reported,
+     not counted as media failure).
+  6. Unmount everything this pass mounted.
+- **Verdict:** PASS iff 0 bad blocks AND no media read failures. Non-media file
+  failures produce a warning but do not fail the drive. If the device has no
+  mountable filesystem, pass 2 is skipped with a note and the block pass stands.
+
+### 4.3 Destructive rebuild pipeline
+Only reachable after the 3-step confirmation. Re-asserts eligibility (S1) first.
+Each step is `pkexec`-elevated. Progress fractions in parentheses.
+
+1. **Unmount** all mounted partitions (`umount`, fallback `udisksctl unmount`) (0.02).
+2. **f3probe** `--destructive --time-ops <device>` (0.08). Pre-flight first: if
+   the device node no longer exists, or it is write-protected (`lsblk -ndo RO`
+   returns `1`), abort with that precise reason before launching the tool. If
+   output indicates counterfeit/"bad news" → **halt** (S4). No explicit verdict
+   but clean exit → treat as genuine with a warning. On any non-zero exit, the
+   failure summary carries a concise reason (`f3probe failed: <reason>`).
+3. **Surface test (optional)** `badblocks -wsv -b 4096 [-t random] <device>`
+   (0.15–0.55). Any bad blocks → abort (do not format a bad drive).
+4. **Wipe signatures** `wipefs -a <device>` (0.55).
+5. **Partition** `parted <device> --script mklabel msdos` then
+   `parted <device> --script mkpart primary 1MiB 100%` (0.6); wait for the new
+   partition node (`udevadm settle` + poll).
+6. **Format** (0.7): exFAT → `mkfs.exfat -L <LABEL> <part>`; FAT32 →
+   `mkfs.vfat -F 32 -n <LABEL> <part>`. Label sanitized: keep `[A-Za-z0-9_-]`,
+   uppercase, ≤ 11 chars, default `USBDRIVE`.
+7. **Verify end-to-end** (0.8–0.95): `udisksctl mount`, `f3write <mp>/`,
+   `f3read <mp>/`, detect non-zero lost/corrupted/overwritten sectors, remove
+   `*.h2w`, `sync`, unmount. Corrupted data → fail; a mount/tooling problem →
+   "formatted but verify incomplete" (still success).
+8. **fsck** (0.96–1.0): read-only consistency check on the unmounted partition:
+   exFAT → `fsck.exfat -n <part>`; FAT32 → `fsck.vfat -n <part>`. Non-zero exit
+   → fail; missing tool → skip with warning.
+
+Partition path derivation: append `1` normally, `p1` when the disk name ends in a
+digit (nvme/mmc).
+
+### 4.4 Failure diagnostics
+On any failure that is **not** a user cancellation, the worker calls
+`diagnostics::investigate_failure`:
+- Print the exact manual command up front:
+  `sudo journalctl -k --since "<start>"` (or `sudo dmesg | tail -n 50`), so the
+  user can proceed even if the diagnostics prompt is dismissed.
+- Read the kernel log via `pkexec journalctl -k --no-pager -o short-iso --since
+  "<test-start − 1s>"`, falling back to `pkexec dmesg --time-format=iso`.
+- Keep lines mentioning the device (e.g. `sdb`, `[sdb]`, `sdb1`) or matching
+  storage/USB fault keywords (I/O error, medium error, sense key, reset,
+  timeout, usb disconnect, over-current, ext4-fs/exfat-fs error, …).
+- If no keyword matches, still show the most recent device lines (or the log
+  tail) as context.
+
+Additionally, when a privileged tool step itself fails, log its exit status, the
+tail (~12 lines) of its own output, and a hint for common `pkexec` codes
+(126 = authentication dismissed/denied, 127 = tool not found), and fold a concise
+one-line reason (a captured error-ish output line, else the mapped exit code)
+into the operation summary so it is visible without opening the log.
+
+### 4.5 Progress, logging, cancellation
+- One operation at a time. Long work runs on a worker thread; the UI polls an
+  `mpsc<Update>` channel every 100 ms on the Slint event loop.
+- `Update` variants: `Log(LogLine)`, `Progress { fraction, phase, detail }`,
+  `Finished(OpOutcome)`.
+- Log levels: Info, Warn, Error, Success (UI ints 0/1/2/3).
+- Cancellation sets an `AtomicBool`, checked between pipeline steps and (for the
+  file pass) between read chunks. Killing a root `pkexec` child from the
+  unprivileged parent is best-effort; cancellation between steps is reliable.
+
+---
+
+## 5. UI specification
+
+Single window (`AppWindow`, defined in `ui/app.slint`).
+
+- **Header:** title, "Refresh" button, and a prominent `GranularProgress` bar
+  (fraction + caption `"<phase> - <detail>"`, e.g. block or file counts).
+- **Left panel:** device list. Each `DeviceRow` shows path, name, size, model,
+  transport, and a badge/state. Ineligible rows are greyed-out, non-selectable,
+  and show `block_reason`.
+- **Right panel:**
+  - "Read-only scan" group: description + "Scan for errors (read-only)" button →
+    `scan(index)`.
+  - "Destructive rebuild" group: filesystem ComboBox (exFAT/FAT32), label
+    `LineEdit`, "Run full badblocks surface test" checkbox, "Four patterns"
+    checkbox (enabled only when surface test is on), and "Destructive rebuild…"
+    button that opens the confirmation overlay.
+  - "Operation" group: current phase/summary text + "Cancel" button (enabled
+    while busy).
+- **Log:** monospace, color-coded by level.
+- **Confirmation overlay (3 steps):** step 1 data-loss acknowledgement
+  (`ack-data`), step 2 device acknowledgement (`ack-device`), step 3 final
+  confirm → fires `rebuild(index, fat32, label, surface, full_patterns)`. A
+  modal scrim swallows background clicks.
+
+Callbacks (Rust ↔ Slint): `refresh()`, `scan(int index)`,
+`rebuild(int index, bool fat32, string label, bool surface, bool full_patterns)`,
+`cancel-op()`. Key properties: `busy`, `progress`, `phase`, `progress-caption`,
+`status-summary`, `selected-index`, `devices`, `log-entries`, `fs-index`,
+`rebuild-label`, `surface-test`, `surface-full`, `confirm-visible`,
+`confirm-step`, `ack-data`, `ack-device`.
+
+---
+
+## 6. Data model (`src/model.rs`)
+
+- `Device { path, name, size, model, vendor, tran, mounted_partitions, safety }`
+  with `is_eligible()` and `block_reason()`.
+- `MountedPartition { path, mountpoint }`.
+- `SafetyClass { is_usb, is_system, is_mounted }`.
+- `OpKind::Scan | OpKind::Rebuild(RebuildOptions)`.
+- `RebuildOptions { filesystem: FsKind, label, surface_test, surface_full_patterns }`.
+- `FsKind::Exfat | Fat32`.
+- `Update`, `LogLine`/`LogLevel`, `OpOutcome { success, summary }`.
+
+Backend types are deliberately independent of the Slint-generated types so the
+logic is unit-testable without a UI.
+
+---
+
+## 7. Module map (see `DESIGN.md` for detail)
+
+`main.rs` (event loop/wiring) · `model.rs` · `lsblk.rs` (enumeration+safety) ·
+`privileged.rs` (pkexec streaming runner + `exit_hint`) · `diagnostics.rs` ·
+`worker.rs` (thread + triggers diagnostics) · `ops/mod.rs` (`OpContext`) ·
+`ops/badblocks.rs` (shared parsing) · `ops/mount.rs` (udisks mount/unmount) ·
+`ops/fileread.rs` (scan pass 2) · `ops/scan.rs` (two-pass scan) ·
+`ops/rebuild.rs` (destructive pipeline + fsck). UI in `ui/app.slint`.
+
+---
+
+## 8. Packaging & distribution
+
+- `packaging/make-dist.sh` → release build + `dist/` artifacts:
+  - `edt-disk-check_<ver>_<arch>.deb` (via `packaging/build-deb.sh`): library
+    deps auto-derived from the binary (`ldd` + `dpkg -S`, paths canonicalized)
+    plus the tool packages (exfatprogs, dosfstools, f3, parted, udisks2, pkexec,
+    util-linux, coreutils); installs binary to `/usr/bin`, `.desktop` to
+    `/usr/share/applications`, README to `/usr/share/doc`.
+  - `edt-disk-check-<ver>-linux-<arch>.tar.gz`: binary + `install.sh` + desktop +
+    README.
+- `install.sh` (universal): detects apt/dnf/pacman/zypper, installs tool deps,
+  places binary and desktop entry; supports `--uninstall`, `--skip-deps`,
+  `--help`.
+- Release profile: LTO, `codegen-units = 1`, strip, `panic = "abort"` → one
+  self-contained binary. `/target` and `/dist` are git-ignored.
+
+---
+
+## 9. Testing requirements
+
+- All pure/parsing/classification logic MUST have `#[cfg(test)]` unit tests in
+  the same file; tests must be deterministic and free of real device I/O.
+- The safety invariant (S1/S2) is asserted against the host's real block devices
+  in `lsblk.rs` tests: no system/non-USB disk is ever eligible.
+- Current suite: **28 tests** covering safety, lsblk JSON parsing, badblocks
+  parsing/progress, filesystem-label sanitization, partition-path building,
+  f3read loss detection, tool-failure concise-reason distillation, filesystem
+  enumeration, file-tree walking, read-error classification, mountpoint parsing,
+  scan preview, diagnostics filtering + recent-context, pkexec exit-code hints,
+  and output sanitization.
+- Quality gates (all must pass): `cargo test`, `cargo fmt --check`,
+  `cargo clippy --all-targets` (warning-free), `shellcheck install.sh
+  packaging/*.sh`.
+
+---
+
+## 10. Conventions & constraints
+
+- Reusable Cursor workflows under `.cursor/`: **Build and Install Workflow** and
+  **Commit Workflow** (skills + commands). Commit messages use Conventional
+  Commits.
+- Do not add write paths to the read-only scan. Do not weaken the safety gate.
+  Prefer extending the shared helpers (`ops/badblocks.rs`, `ops/mount.rs`,
+  `privileged::exit_hint`, `report_tool_failure`) over duplicating logic.
+
+---
+
+## 11. Known limitations
+
+- Mid-operation cancel of a root `pkexec` child is best-effort.
+- The file-read pass reads as the current user; root-only files on non-FAT
+  filesystems report as non-media failures rather than being verified (typical
+  USB media is FAT/exFAT/NTFS and fully readable by the mounting user).
+- Reading kernel logs generally needs root, so diagnostics trigger a `pkexec`
+  prompt.
+- Not yet exercised end-to-end against real failing/fake hardware in CI.
+
+## 12. Future work
+
+See `TODO.md` (real-hardware validation, parser fixtures, ddrescue rescue
+action, saveable report, AppImage/Flatpak, GitLab CI, real `.deb` maintainer,
+partition re-read robustness).

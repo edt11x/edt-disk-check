@@ -62,9 +62,14 @@ main.rs  --- spawns --->  worker thread (worker.rs)
 - **Failures are self-explanatory:** a shared `report_tool_failure` logs the
   failing tool's exit status, its own output tail, and a hint from
   `privileged::exit_hint` for common `pkexec` codes (126 = dismissed/denied,
-  127 = not found). `diagnostics` always prints the manual `journalctl`/`dmesg`
-  command (so the user has a path forward even if its own prompt is dismissed)
-  and, absent fault keywords, shows recent device/tail context.
+  127 = not found), and returns a `concise_reason` (a captured error-ish line,
+  else the mapped exit code) that the caller folds into the operation summary
+  (e.g. `f3probe failed: <reason>`). `f3probe` also runs pre-flight checks
+  (device node still present; not write-protected via `lsblk -ndo RO`) so the
+  common immediate-failure causes are named before the tool even launches.
+  `diagnostics` always prints the manual `journalctl`/`dmesg` command (so the
+  user has a path forward even if its own prompt is dismissed) and, absent fault
+  keywords, shows recent device/tail context.
 - **Destructive path is gated:** a 3-step click-through confirmation, and the
   pipeline halts if `f3probe` flags counterfeit flash.
 - **Progress detail:** `badblocks` block counts are parsed to show

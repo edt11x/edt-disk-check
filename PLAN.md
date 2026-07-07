@@ -25,16 +25,21 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
   consistency check on the freshly built filesystem.
 - Actionable failure reporting: privileged tool failures (f3probe, wipefs,
   parted, mkfs) log exit status + the tool's own output tail + a hint for common
-  pkexec exit codes (126 dismissed/denied, 127 not found). The kernel-log
-  diagnostics always print the manual `journalctl`/`dmesg` command and, when no
-  fault keywords match, fall back to recent device/tail context.
+  pkexec exit codes (126 dismissed/denied, 127 not found), and a concise reason
+  is carried into the operation summary (e.g. `f3probe failed: device is
+  write-protected (read-only)`). f3probe has pre-flight checks (device node still
+  present; not write-protected via `lsblk -ndo RO`) that name the common
+  immediate-failure causes precisely. The kernel-log diagnostics always print the
+  manual `journalctl`/`dmesg` command and, when no fault keywords match, fall
+  back to recent device/tail context.
 - Shared udisks mount/unmount helper (`ops/mount.rs`), reused by scan + rebuild.
 - Single self-contained release binary (LTO + strip).
 - Installers: `packaging/build-deb.sh`, `install.sh`, `packaging/make-dist.sh`.
 - Shared `badblocks` parsing extracted to `ops/badblocks.rs`.
-- 23 unit tests (safety invariant, JSON parsing, badblocks parsing, label
-  sanitization, partition paths, f3read loss detection, diagnostics filtering,
-  mountpoint parsing, filesystem enumeration, file walking, dd error class).
+- 28 unit tests (safety invariant, JSON parsing, badblocks parsing, label
+  sanitization, partition paths, f3read loss detection, tool-failure concise
+  reason, diagnostics filtering, mountpoint parsing, filesystem enumeration,
+  file walking, read-error class).
 - Reusable Cursor workflows: `build-and-install-workflow`, `commit-workflow`
   (skills under `.cursor/skills/` + commands under `.cursor/commands/`).
 

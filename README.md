@@ -144,7 +144,11 @@ Reading the kernel log usually requires root on modern distros
 When a privileged step itself fails (e.g. `f3probe`), the app logs the tool's
 exit status, the tail of its own output, and a hint for the common `pkexec`
 exit codes (126 = authentication dismissed/denied, 127 = tool not installed),
-so the reason is clear without digging.
+and it carries a concise reason into the operation summary itself (for example
+`f3probe failed: device is write-protected (read-only)` rather than a bare
+`f3probe failed`). Before running `f3probe`, the app also checks that the device
+node still exists and is not write-protected (`lsblk -ndo RO`), so the most
+common causes of an immediate failure are named precisely.
 
 ## Test
 
@@ -181,8 +185,9 @@ packaging/        desktop entry, build-deb.sh, make-dist.sh
 install.sh        universal installer
 ```
 
-See [DESIGN.md](DESIGN.md) for architecture and rationale, [PLAN.md](PLAN.md)
-for session memory/status, and [TODO.md](TODO.md) for next steps.
+See [SPEC.md](SPEC.md) for the full application specification, [DESIGN.md](DESIGN.md)
+for architecture and rationale, [PLAN.md](PLAN.md) for session memory/status, and
+[TODO.md](TODO.md) for next steps.
 
 ## Development workflows
 
