@@ -143,8 +143,12 @@ Each step is `pkexec`-elevated. Progress fractions in parentheses.
    uppercase, ≤ 11 chars, default `USBDRIVE`.
 7. **Verify end-to-end** (0.8–0.95): `udisksctl mount`, `f3write <mp>/`,
    `f3read <mp>/`, detect non-zero lost/corrupted/overwritten sectors, remove
-   `*.h2w`, `sync`, unmount. Corrupted data → fail; a mount/tooling problem →
-   "formatted but verify incomplete" (still success).
+   `*.h2w`, `sync`, unmount. The desktop often auto-mounts the freshly formatted
+   filesystem, so if `udisksctl mount` yields no mountpoint, fall back to
+   `findmnt` (an already-mounted fs is not a failure). Corrupted data → fail; a
+   genuine mount/tooling problem → "formatted but verify incomplete" (still
+   success), and every failure path carries a concise reason (from the tool's
+   output/exit code) into both the log and the summary.
 8. **fsck** (0.96–1.0): read-only consistency check on the unmounted partition:
    exFAT → `fsck.exfat -n <part>`; FAT32 → `fsck.vfat -n <part>`. Non-zero exit
    → fail; missing tool → skip with warning.

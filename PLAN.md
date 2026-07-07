@@ -22,7 +22,9 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
   streaming each filename to the live status. Progress bar split 0-0.5 (blocks)
   / 0.5-1.0 (files).
 - Destructive rebuild ends with a read-only `fsck.exfat -n` / `fsck.vfat -n`
-  consistency check on the freshly built filesystem.
+  consistency check on the freshly built filesystem. End-to-end verify tolerates
+  the desktop auto-mounting the new fs (findmnt fallback) and surfaces a concrete
+  reason (tool output/exit code) in the summary on any incomplete verify.
 - Actionable failure reporting: privileged tool failures (f3probe, wipefs,
   parted, mkfs) log exit status + the tool's own output tail + a hint for common
   pkexec exit codes (126 dismissed/denied, 127 not found), and a concise reason

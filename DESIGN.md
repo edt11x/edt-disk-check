@@ -64,7 +64,10 @@ main.rs  --- spawns --->  worker thread (worker.rs)
   classification (EIO = media fault; permission/not-found = non-media).
 - **Rebuild proves integrity twice:** end-to-end `f3write`/`f3read` through the
   new filesystem, then a read-only `fsck.exfat -n` / `fsck.vfat -n` on the
-  unmounted partition.
+  unmounted partition. Verification tolerates the desktop auto-mounting the new
+  filesystem (falls back to `findmnt` when `udisksctl mount` reports it is
+  already mounted) and reports a concrete reason if a verify step genuinely
+  fails.
 - **Failures are self-explanatory:** a shared `report_tool_failure` logs the
   failing tool's exit status, its own output tail, and a hint from
   `privileged::exit_hint` for common `pkexec` codes (126 = dismissed/denied,

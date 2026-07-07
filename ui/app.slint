@@ -93,9 +93,9 @@ component GranularProgress inherits Rectangle {
 export component AppWindow inherits Window {
     title: "USB Disk Checker";
     preferred-width: 1000px;
-    preferred-height: 720px;
+    preferred-height: 900px;
     min-width: 820px;
-    min-height: 560px;
+    min-height: 600px;
 
     // --- state from Rust ---
     in property <[DeviceRow]> devices;
@@ -228,7 +228,7 @@ export component AppWindow inherits Window {
                         }
                         Text {
                             text: root.has-selection() ? (root.selected().model + " - " + root.selected().size) : "Select a disk from the list.";
-                            color: #dcdcdc;
+                            color: Palette.foreground;
                             wrap: word-wrap;
                         }
                     }
@@ -241,7 +241,7 @@ export component AppWindow inherits Window {
                         Text {
                             text: "Two passes, both read-only: (1) reads every block with badblocks, then (2) reads every file on the disk end to end. No writes are ever made, so a failing drive stays intact and its data remains recoverable. Safe on any disk, including a mounted system disk.";
                             font-size: 12px;
-                            color: #dcdcdc;
+                            color: Palette.foreground;
                             wrap: word-wrap;
                         }
                         Button {
@@ -328,6 +328,7 @@ export component AppWindow inherits Window {
         GroupBox {
             title: "Log";
             vertical-stretch: 1;
+            min-height: 220px;
             ListView {
                 for entry in root.log-entries: Text {
                     text: entry.text;

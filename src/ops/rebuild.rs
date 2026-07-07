@@ -251,12 +251,13 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
                         summary: "PASS - drive rebuilt, verified, and fsck-clean.".to_string(),
                     }
                 }
-                Some(_) => {
+                Some(reason) => {
                     ctx.success("Rebuild complete: formatted and fsck reports a clean filesystem.");
                     OpOutcome {
                         success: true,
-                        summary: "Formatted and fsck-clean (end-to-end verify was incomplete)."
-                            .to_string(),
+                        summary: format!(
+                            "Formatted and fsck-clean; end-to-end verify incomplete: {reason}"
+                        ),
                     }
                 }
             }
@@ -542,7 +543,12 @@ enum VerifyResult {
 
 fn verify_filesystem(ctx: &OpContext, part: &str, cancel: &Arc<AtomicBool>) -> VerifyResult {
     ctx.info(format!("Mounting {part} for verification..."));
+    // The desktop's udisks often auto-mounts a freshly formatted filesystem, in
+    // which case `udisksctl mount` returns non-zero ("already mounted"). That is
+    // not a real failure: resolve the mountpoint from the command output first,
+    // then fall back to findmnt so verification can still proceed.
     let mut mountpoint: Option<String> = None;
+    let mut mount_output: Vec<String> = Vec::new();
     let res = privileged::run_streaming(
         "udisksctl",
         &["mount".into(), "-b".into(), part.to_string()],
@@ -554,27 +560,38 @@ fn verify_filesystem(ctx: &OpContext, part: &str, cancel: &Arc<AtomicBool>) -> V
                     mountpoint = Some(mp);
                 }
             }
+            mount_output.push(line.to_string());
             ctx.info(line.to_string());
         },
     );
-    if !matches!(res, Ok(ref r) if r.success()) {
-        return VerifyResult::Failed("could not mount new filesystem".to_string());
+    if matches!(res, Ok(ref r) if r.cancelled) {
+        return VerifyResult::Cancelled;
     }
-    let mountpoint = match mountpoint {
+    let mountpoint = match mountpoint.or_else(|| super::mount::current_mountpoint(part)) {
         Some(mp) => mp,
-        None => return VerifyResult::Failed("could not determine mountpoint".to_string()),
+        None => {
+            let reason = match res {
+                Ok(r) => concise_reason(&r.status, &mount_output),
+                Err(e) => format!("could not launch udisksctl ({e})"),
+            };
+            return VerifyResult::Failed(format!("could not mount new filesystem: {reason}"));
+        }
     };
     ctx.info(format!("Mounted at {mountpoint}"));
 
     // f3write fills the filesystem with test files.
     ctx.progress(0.85, "f3write");
     ctx.info("Running f3write (filling drive with verifiable data)...");
+    let mut w_output: Vec<String> = Vec::new();
     let wres = privileged::run_streaming(
         "f3write",
         &[format!("{}/", mountpoint)],
         false,
         cancel,
-        |line| ctx.info(line.to_string()),
+        |line| {
+            w_output.push(line.to_string());
+            ctx.info(line.to_string());
+        },
     );
     if matches!(wres, Ok(ref r) if r.cancelled) {
         let _ = super::mount::unmount(ctx, part);
@@ -582,19 +599,25 @@ fn verify_filesystem(ctx: &OpContext, part: &str, cancel: &Arc<AtomicBool>) -> V
     }
     if !matches!(wres, Ok(ref r) if r.success()) {
         let _ = super::mount::unmount(ctx, part);
-        return VerifyResult::Failed("f3write failed".to_string());
+        let reason = match wres {
+            Ok(r) => concise_reason(&r.status, &w_output),
+            Err(e) => format!("could not launch f3write ({e})"),
+        };
+        return VerifyResult::Failed(format!("f3write failed: {reason}"));
     }
 
     // f3read verifies them.
     ctx.progress(0.92, "f3read");
     ctx.info("Running f3read (verifying data integrity)...");
     let mut corrupted = false;
+    let mut r_output: Vec<String> = Vec::new();
     let rres = privileged::run_streaming(
         "f3read",
         &[format!("{}/", mountpoint)],
         false,
         cancel,
         |line| {
+            r_output.push(line.to_string());
             if line_reports_loss(line) {
                 corrupted = true;
                 ctx.warn(line.to_string());
@@ -608,14 +631,18 @@ fn verify_filesystem(ctx: &OpContext, part: &str, cancel: &Arc<AtomicBool>) -> V
         let _ = super::mount::unmount(ctx, part);
         return VerifyResult::Cancelled;
     }
-    let read_ok = matches!(rres, Ok(ref r) if r.success());
+    let read_reason = match rres {
+        Ok(ref r) if r.success() => None,
+        Ok(ref r) => Some(concise_reason(&r.status, &r_output)),
+        Err(ref e) => Some(format!("could not launch f3read ({e})")),
+    };
 
     cleanup_test_files(ctx, &mountpoint);
     sync_disk(ctx);
     let _ = super::mount::unmount(ctx, part);
 
-    if !read_ok {
-        return VerifyResult::Failed("f3read failed".to_string());
+    if let Some(reason) = read_reason {
+        return VerifyResult::Failed(format!("f3read failed: {reason}"));
     }
     if corrupted {
         VerifyResult::Corrupted
