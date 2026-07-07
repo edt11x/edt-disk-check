@@ -28,6 +28,25 @@ impl RunResult {
     }
 }
 
+/// A human-friendly explanation for a failed command's exit code, aimed at the
+/// common `pkexec`-wrapped failure modes. Returns `None` when we have nothing
+/// more useful to add than the raw status.
+pub fn exit_hint(status: &ExitStatus) -> Option<String> {
+    match status.code() {
+        Some(126) => Some(
+            "polkit authentication was dismissed or you are not authorized (exit 126). \
+             Re-run and approve the password prompt, and make sure a polkit agent is running."
+                .to_string(),
+        ),
+        Some(127) => Some(
+            "the command was not found (exit 127). Install the required tool package \
+             (e.g. `f3`, `exfatprogs`, `dosfstools`) and make sure it is on PATH."
+                .to_string(),
+        ),
+        _ => None,
+    }
+}
+
 /// Run a command, streaming each output chunk to `on_line`.
 ///
 /// * `privileged` wraps the invocation in `pkexec`.
@@ -133,4 +152,29 @@ fn sanitize(bytes: &[u8]) -> String {
         .collect::<String>()
         .trim_end()
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn exit_hint_explains_common_pkexec_failures() {
+        // 126 = not authorized / dismissed, 127 = command not found.
+        assert!(exit_hint(&ExitStatus::from_raw(126 << 8))
+            .unwrap()
+            .contains("authentication"));
+        assert!(exit_hint(&ExitStatus::from_raw(127 << 8))
+            .unwrap()
+            .contains("not found"));
+        // Ordinary failures get no special hint.
+        assert!(exit_hint(&ExitStatus::from_raw(1 << 8)).is_none());
+    }
+
+    #[test]
+    fn sanitize_strips_control_chars() {
+        assert_eq!(sanitize(b"hello\x08\x08world"), "helloworld");
+        assert_eq!(sanitize(b"tab\there"), "tab\there");
+    }
 }

@@ -12,6 +12,7 @@
 //! re-assert eligibility here as a final defensive guard.
 
 use std::path::Path;
+use std::process::ExitStatus;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::thread;
@@ -21,6 +22,28 @@ use crate::model::{Device, FsKind, OpOutcome, RebuildOptions};
 use crate::privileged::{self, RunResult};
 
 use super::OpContext;
+
+/// Log a detailed, actionable report when a privileged tool fails: its exit
+/// status, the tail of its own output, and a hint for common exit codes. This
+/// turns a bare "step failed" into something the user can act on.
+fn report_tool_failure(ctx: &OpContext, tool: &str, status: &ExitStatus, output: &[String]) {
+    ctx.error(format!("{tool} failed ({status})."));
+    let tail: Vec<&String> = output.iter().rev().take(12).collect();
+    if tail.is_empty() {
+        ctx.warn(format!(
+            "{tool} produced no output before failing - the authentication prompt may have been \
+             dismissed, or the device may be unplugged or in use."
+        ));
+    } else {
+        ctx.error(format!("Last output from {tool}:"));
+        for line in tail.into_iter().rev() {
+            ctx.error(format!("  {line}"));
+        }
+    }
+    if let Some(hint) = privileged::exit_hint(status) {
+        ctx.warn(format!("Hint: {hint}"));
+    }
+}
 
 pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome {
     // Final defensive safety guard - never operate on a system/non-USB disk.
@@ -311,6 +334,7 @@ fn f3probe(ctx: &OpContext, device: &Device) -> ProbeResult {
     ));
     let mut fake = false;
     let mut real = false;
+    let mut output: Vec<String> = Vec::new();
     let res = privileged::run_streaming(
         "f3probe",
         &[
@@ -328,6 +352,7 @@ fn f3probe(ctx: &OpContext, device: &Device) -> ProbeResult {
             if low.contains("good news") || low.contains("is the real thing") {
                 real = true;
             }
+            output.push(line.to_string());
             ctx.info(line.to_string());
         },
     );
@@ -344,9 +369,18 @@ fn f3probe(ctx: &OpContext, device: &Device) -> ProbeResult {
                 ProbeResult::Real
             }
         }
-        Ok(_) => ProbeResult::Failed,
+        Ok(r) => {
+            report_tool_failure(ctx, "f3probe", &r.status, &output);
+            ctx.error(
+                "f3probe could not validate the drive, so the rebuild cannot safely continue. \
+                 The kernel-log investigation below may show why the device misbehaved.",
+            );
+            ProbeResult::Failed
+        }
         Err(e) => {
-            ctx.error(format!("f3probe error: {e}"));
+            ctx.error(format!(
+                "Could not launch f3probe: {e}. Is the `f3` package installed and on PATH?"
+            ));
             ProbeResult::Failed
         }
     }
@@ -406,8 +440,10 @@ fn surface_test(ctx: &OpContext, device: &Device, full_patterns: bool) -> bool {
 
 fn step(ctx: &OpContext, program: &str, args: &[String], phase: &str) -> bool {
     ctx.info(format!("$ {program} {}", args.join(" ")));
+    let mut output: Vec<String> = Vec::new();
     let res = privileged::run_streaming(program, args, true, ctx.cancel_flag(), |line| {
-        ctx.info(line.to_string())
+        output.push(line.to_string());
+        ctx.info(line.to_string());
     });
     match res {
         Ok(RunResult {
@@ -418,7 +454,7 @@ fn step(ctx: &OpContext, program: &str, args: &[String], phase: &str) -> bool {
         }
         Ok(r) if r.status.success() => true,
         Ok(r) => {
-            ctx.error(format!("{phase} exited with {}", r.status));
+            report_tool_failure(ctx, program, &r.status, &output);
             false
         }
         Err(e) => {

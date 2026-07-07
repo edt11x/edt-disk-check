@@ -133,10 +133,18 @@ the time window since the test started:
 - It keeps log lines that mention the device (e.g. `sdb`, `[sdb]`, `sdb1`) or
   match storage/USB fault keywords (I/O error, medium error, sense key, USB
   disconnect, controller reset/timeout, etc.) and appends them to the log.
+- If no fault keywords match, it still shows the most recent kernel lines for
+  the device (or the log tail) as context, and it always prints the exact
+  `journalctl`/`dmesg` command so you can inspect the log yourself.
 
 Reading the kernel log usually requires root on modern distros
 (`kernel.dmesg_restrict=1`, journal ACLs), so this step also goes through
 `pkexec` and may prompt for authentication.
+
+When a privileged step itself fails (e.g. `f3probe`), the app logs the tool's
+exit status, the tail of its own output, and a hint for the common `pkexec`
+exit codes (126 = authentication dismissed/denied, 127 = tool not installed),
+so the reason is clear without digging.
 
 ## Test
 

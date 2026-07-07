@@ -59,6 +59,17 @@ pub fn investigate_failure(ctx: &OpContext, device: &Device) {
     ));
 
     let since = format_since(ctx.start_time());
+
+    // Always tell the user how to inspect the log themselves, so they have a way
+    // forward even if the authentication prompt below is dismissed.
+    let manual = match &since {
+        Some(s) => format!("journalctl -k --since \"{s}\""),
+        None => "journalctl -k -b".to_string(),
+    };
+    ctx.info(format!(
+        "Tip: to inspect the kernel log yourself, run:  sudo {manual}   (or: sudo dmesg | tail -n 50)"
+    ));
+
     let lines = match collect_journal(ctx.cancel_flag(), since.as_deref()) {
         Some(l) => l,
         None => match collect_dmesg(ctx.cancel_flag()) {
@@ -70,7 +81,8 @@ pub fn investigate_failure(ctx: &OpContext, device: &Device) {
             }
             None => {
                 ctx.warn(
-                    "Could not read kernel logs (journalctl/dmesg both unavailable or denied).",
+                    "Could not read kernel logs here (journalctl/dmesg unavailable or the prompt \
+                     was dismissed). Run the command above in a terminal to see them.",
                 );
                 return;
             }
@@ -78,19 +90,53 @@ pub fn investigate_failure(ctx: &OpContext, device: &Device) {
     };
 
     let matches = filter_relevant(&lines, &device.name);
-    if matches.is_empty() {
-        ctx.info("No related kernel errors found since the test started.");
+    if !matches.is_empty() {
+        ctx.warn(format!(
+            "Found {} kernel log line(s) that may explain the failure of {}:",
+            matches.len(),
+            device.path
+        ));
+        for line in matches {
+            ctx.error(format!("  {line}"));
+        }
         return;
     }
 
-    ctx.warn(format!(
-        "Found {} kernel log line(s) that may explain the failure of {}:",
-        matches.len(),
-        device.path
-    ));
-    for line in matches {
-        ctx.error(format!("  {line}"));
+    // No obvious fault keywords. Still surface recent context so the user is not
+    // left with nothing - the most recent lines for the device, or failing that
+    // the tail of the kernel log for this window.
+    ctx.info("No storage/USB error keywords matched the kernel log for this time window.");
+    let context = recent_context(&lines, &device.name, 15);
+    if context.is_empty() {
+        ctx.info("The kernel log had no entries for this window either.");
+    } else {
+        ctx.info(format!(
+            "Most recent kernel log lines for context ({}):",
+            context.len()
+        ));
+        for line in context {
+            ctx.info(format!("  {line}"));
+        }
     }
+}
+
+/// The most recent lines mentioning the device, or - if none mention it - the
+/// tail of the whole log, capped to `max` lines. Used as a fallback so a failed
+/// operation always yields *some* context.
+fn recent_context(lines: &[String], device_name: &str, max: usize) -> Vec<String> {
+    let dev = device_name.to_lowercase();
+    let dev_lines: Vec<String> = lines
+        .iter()
+        .filter(|l| !dev.is_empty() && l.to_lowercase().contains(&dev))
+        .cloned()
+        .collect();
+    let src = if dev_lines.is_empty() {
+        lines
+    } else {
+        &dev_lines
+    };
+    let start = src.len().saturating_sub(max);
+    src[start..].to_vec()
 }
 
 /// Format the start time as a local wall-clock string journalctl accepts,
@@ -212,5 +258,34 @@ mod tests {
         let repeated = "kernel: I/O error, dev sdb, sector 1".to_string();
         let lines = vec![repeated.clone(), repeated.clone(), repeated];
         assert_eq!(filter_relevant(&lines, "sdb").len(), 1);
+    }
+
+    #[test]
+    fn recent_context_prefers_device_lines_then_falls_back_to_tail() {
+        let lines: Vec<String> = [
+            "kernel: line about sdb one",
+            "kernel: unrelated a",
+            "kernel: line about sdb two",
+            "kernel: unrelated b",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+
+        // Device-mentioning lines are preferred.
+        let dev = recent_context(&lines, "sdb", 10);
+        assert_eq!(
+            dev,
+            vec!["kernel: line about sdb one", "kernel: line about sdb two"]
+        );
+
+        // With no device match, the tail is returned, capped to `max`.
+        let tail = recent_context(&lines, "sdz", 2);
+        assert_eq!(
+            tail,
+            vec!["kernel: line about sdb two", "kernel: unrelated b"]
+        );
+
+        assert!(recent_context(&[], "sdb", 5).is_empty());
     }
 }

@@ -59,6 +59,12 @@ main.rs  --- spawns --->  worker thread (worker.rs)
 - **Rebuild proves integrity twice:** end-to-end `f3write`/`f3read` through the
   new filesystem, then a read-only `fsck.exfat -n` / `fsck.vfat -n` on the
   unmounted partition.
+- **Failures are self-explanatory:** a shared `report_tool_failure` logs the
+  failing tool's exit status, its own output tail, and a hint from
+  `privileged::exit_hint` for common `pkexec` codes (126 = dismissed/denied,
+  127 = not found). `diagnostics` always prints the manual `journalctl`/`dmesg`
+  command (so the user has a path forward even if its own prompt is dismissed)
+  and, absent fault keywords, shows recent device/tail context.
 - **Destructive path is gated:** a 3-step click-through confirmation, and the
   pipeline halts if `f3probe` flags counterfeit flash.
 - **Progress detail:** `badblocks` block counts are parsed to show
