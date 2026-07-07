@@ -3,6 +3,8 @@
 //! cancellation flag.
 
 pub mod badblocks;
+pub mod fileread;
+pub mod mount;
 pub mod rebuild;
 pub mod scan;
 

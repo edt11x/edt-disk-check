@@ -19,9 +19,16 @@ native tools, requesting root per-operation via `pkexec` (polkit).
 
 ## What it does
 
-**Read-only scan (default):** reads every block with `badblocks -sv`. No writes
-are ever made to the device, so a failing drive stays intact and its data
-remains recoverable. (The write-based `badblocks -n` "non-destructive
+**Read-only scan (default):** runs in two strictly read-only passes.
+1. **Block pass** - reads every block with `badblocks -sv`.
+2. **File pass** - mounts each filesystem on the device *read-only*, walks it
+   from the root, and reads every regular file end to end (in-process,
+   discarding the bytes). The live status shows each file as it is read. A
+   block can pass the raw scan yet be unreadable through the filesystem (or
+   vice-versa), so this proves the actual data is retrievable.
+
+No writes are ever made to the device, so a failing drive stays intact and its
+data remains recoverable. (The write-based `badblocks -n` "non-destructive
 read-write" test is intentionally not offered, since it still writes to every
 block.)
 
@@ -36,6 +43,8 @@ block.)
 5. `mkfs.exfat` (or `mkfs.vfat -F 32`).
 6. End-to-end verify: mount via `udisksctl`, `f3write` then `f3read`, clean up
    `*.h2w`, `sync`, unmount.
+7. Final consistency check: `fsck.exfat -n` (or `fsck.vfat -n`) on the
+   unmounted, freshly built filesystem to prove its integrity.
 
 ## Installing
 
@@ -85,7 +94,7 @@ pkexec.
 - A polkit agent (for the graphical `pkexec` prompts).
 - Native tools on `PATH`: `lsblk`, `findmnt`, `umount`, `udisksctl`, `wipefs`,
   `parted`, `badblocks`, `f3probe`, `f3write`, `f3read`, `mkfs.exfat`,
-  `mkfs.vfat`.
+  `mkfs.vfat`, `fsck.exfat`, `fsck.vfat`.
 
 On Debian/Ubuntu:
 
@@ -138,8 +147,9 @@ cargo test
 The suite covers the core safety invariant (no system/non-USB disk is ever
 reported as eligible, checked against the host's real block devices), lsblk JSON
 parsing, `badblocks` output parsing and progress tracking, filesystem-label
-sanitization, partition-path construction, `f3read` data-loss detection, and
-kernel-log diagnostic filtering.
+sanitization, partition-path construction, `f3read` data-loss detection,
+kernel-log diagnostic filtering, mountpoint parsing, filesystem enumeration,
+file-tree walking, and read-error (media vs. non-media) classification.
 
 ## Project layout
 
@@ -154,8 +164,10 @@ src/
   ops/
     mod.rs        OpContext (log/progress/cancel/start-time)
     badblocks.rs  shared badblocks parsing + progress tracker
-    scan.rs       read-only scan
-    rebuild.rs    destructive test + reformat pipeline
+    mount.rs      shared udisks mount/unmount helpers
+    fileread.rs   scan pass 2: read every file via dd
+    scan.rs       read-only scan (two passes)
+    rebuild.rs    destructive test + reformat pipeline (+ final fsck)
 ui/app.slint      the entire UI
 packaging/        desktop entry, build-deb.sh, make-dist.sh
 install.sh        universal installer

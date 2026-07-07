@@ -3,8 +3,11 @@
 Ordered roughly by value. See `PLAN.md` for context.
 
 ## Testing & validation
-- [ ] End-to-end test against a real USB stick: healthy drive (scan passes),
-      known-bad/fake drive (f3probe halts, diagnostics surface kernel errors).
+- [ ] End-to-end test against a real USB stick: healthy drive (both scan passes
+      pass), known-bad/fake drive (f3probe halts, diagnostics surface kernel
+      errors), and a drive with unreadable files (file pass flags them).
+- [ ] Verify the read-only file pass mounts `ro`, streams filenames, and unmounts
+      cleanly; confirm the rebuild's final `fsck` reports clean on a fresh fs.
 - [ ] Verify `.deb` install on a clean Debian/Ubuntu VM (`apt install ./*.deb`).
 - [ ] Verify `install.sh` on Fedora and/or Arch (package-name coverage).
 - [ ] Add integration tests that feed captured `badblocks`/`f3read` output through

@@ -16,12 +16,20 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
   (`privileged.rs`), worker/threading (`worker.rs`), Slint UI (`ui/app.slint`).
 - Header progress bar with processed/total block counts and percent.
 - Failure diagnostics from `journalctl -k --since` / `dmesg` (`diagnostics.rs`).
-- Read-only-only non-destructive scan (no writes; recoverable failing drives).
+- Read-only scan in two passes (both no-write): (1) `badblocks -sv` block pass,
+  (2) file pass in `ops/fileread.rs` that mounts each filesystem read-only and
+  reads every file end to end in-process (Rust `File::read`, bytes discarded),
+  streaming each filename to the live status. Progress bar split 0-0.5 (blocks)
+  / 0.5-1.0 (files).
+- Destructive rebuild ends with a read-only `fsck.exfat -n` / `fsck.vfat -n`
+  consistency check on the freshly built filesystem.
+- Shared udisks mount/unmount helper (`ops/mount.rs`), reused by scan + rebuild.
 - Single self-contained release binary (LTO + strip).
 - Installers: `packaging/build-deb.sh`, `install.sh`, `packaging/make-dist.sh`.
 - Shared `badblocks` parsing extracted to `ops/badblocks.rs`.
-- 17 unit tests (safety invariant, JSON parsing, badblocks parsing, label
-  sanitization, partition paths, f3read loss detection, diagnostics filtering).
+- 23 unit tests (safety invariant, JSON parsing, badblocks parsing, label
+  sanitization, partition paths, f3read loss detection, diagnostics filtering,
+  mountpoint parsing, filesystem enumeration, file walking, dd error class).
 - Reusable Cursor workflows: `build-and-install-workflow`, `commit-workflow`
   (skills under `.cursor/skills/` + commands under `.cursor/commands/`).
 
@@ -35,6 +43,10 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
 
 ## Known issues / limitations
 
+- File-read pass reads each file in-process as the current user (cancellation
+  checked every 1 MiB). Root-only files on non-FAT filesystems report as
+  "other" (non-media) failures rather than being verified; typical USB media
+  (FAT/exFAT/NTFS) is fully readable by the mounting user.
 - Mid-operation cancel of a root `pkexec` child is best-effort only.
 - Reading kernel logs generally needs root, so diagnostics trigger a `pkexec`
   prompt on failure.

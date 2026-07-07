@@ -32,8 +32,10 @@ main.rs  --- spawns --->  worker thread (worker.rs)
 | `privileged.rs` | Runs external commands (optionally via `pkexec`), streaming `\r`/`\n`-delimited output chunks; best-effort cancel. |
 | `ops/mod.rs` | `OpContext`: log/progress/finish helpers, cancel flag, and test start time. |
 | `ops/badblocks.rs` | Shared `badblocks` output parsing + `ProgressTracker` (block-count/percent detail). |
-| `ops/scan.rs` | Read-only scan (`badblocks -sv`). |
-| `ops/rebuild.rs` | Destructive pipeline: unmount, f3probe, optional surface test, wipefs, parted, mkfs, f3write/f3read verify. |
+| `ops/mount.rs` | Shared udisks mount/unmount helpers (`parse_mountpoint`, `current_mountpoint`, `mount` ro/rw, `unmount`); reused by scan pass 2 and rebuild verify. |
+| `ops/fileread.rs` | Scan pass 2: enumerate filesystems (lsblk JSON), mount read-only, walk the tree, read every file in-process, classify media vs. non-media read errors. |
+| `ops/scan.rs` | Two-pass read-only scan: pass 1 `badblocks -sv` (0-0.5 progress), pass 2 file-read (0.5-1.0); combines both into one verdict. |
+| `ops/rebuild.rs` | Destructive pipeline: unmount, f3probe, optional surface test, wipefs, parted, mkfs, f3write/f3read verify, final read-only `fsck`. |
 | `worker.rs` | Runs the chosen op on a thread; triggers diagnostics on failure. |
 | `diagnostics.rs` | On failure, searches kernel logs (`journalctl -k --since`, fallback `dmesg`) for device-related faults. |
 
@@ -48,6 +50,15 @@ main.rs  --- spawns --->  worker thread (worker.rs)
 - **Read-only scan only:** the non-destructive scan never writes, so a failing
   drive stays recoverable. `badblocks -n` (write-based "non-destructive") is
   intentionally not offered.
+- **Two-pass scan:** a block-level pass (`badblocks`) plus a filesystem-level
+  file-read pass, because a block can pass the raw surface scan yet be
+  unreadable through the filesystem (or vice-versa). Pass 2 mounts read-only
+  and reads files in-process (Rust `File::read`, bytes discarded) rather than
+  spawning `dd` per file - no per-file process overhead and precise `io::Error`
+  classification (EIO = media fault; permission/not-found = non-media).
+- **Rebuild proves integrity twice:** end-to-end `f3write`/`f3read` through the
+  new filesystem, then a read-only `fsck.exfat -n` / `fsck.vfat -n` on the
+  unmounted partition.
 - **Destructive path is gated:** a 3-step click-through confirmation, and the
   pipeline halts if `f3probe` flags counterfeit flash.
 - **Progress detail:** `badblocks` block counts are parsed to show

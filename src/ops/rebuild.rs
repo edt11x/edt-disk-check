@@ -2,8 +2,10 @@
 //!
 //! Mirrors the manual workflow: unmount, counterfeit-capacity probe, optional
 //! full surface test, wipe signatures, fresh MBR partition table + one
-//! partition, format (exFAT or FAT32), then an end-to-end f3write/f3read verify
-//! through the real filesystem. Every privileged step goes through `pkexec`.
+//! partition, format (exFAT or FAT32), an end-to-end f3write/f3read verify
+//! through the real filesystem, and finally a read-only `fsck` on the new
+//! filesystem to prove its consistency. Every privileged step goes through
+//! `pkexec`.
 //!
 //! This function assumes the caller has already confirmed the device is USB and
 //! non-system and has collected the user's multi-step acknowledgement, but we
@@ -156,29 +158,96 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
     // 7. End-to-end verification through the mounted filesystem.
     ctx.progress(0.8, "Verifying");
     let verify = verify_filesystem(ctx, &part, ctx.cancel_flag());
-    match verify {
-        VerifyResult::Ok => {
-            ctx.progress(1.0, "Done");
-            ctx.success("Rebuild complete: drive formatted and verified end-to-end.");
-            OpOutcome {
-                success: true,
-                summary: "PASS - drive rebuilt and verified.".to_string(),
-            }
-        }
+    let verify_incomplete = match verify {
+        VerifyResult::Ok => None,
         VerifyResult::Corrupted => {
             ctx.error("f3read found corrupted/lost/overwritten data - the drive is unreliable.");
-            fail("Verification failed: data integrity errors.")
+            return fail("Verification failed: data integrity errors.");
         }
         VerifyResult::Failed(msg) => {
             ctx.warn(format!(
-                "Format succeeded but verification could not complete: {msg}"
+                "Format succeeded but end-to-end verify could not complete: {msg}"
             ));
-            OpOutcome {
-                success: true,
-                summary: "Formatted, but end-to-end verify was skipped/incomplete.".to_string(),
+            Some(msg)
+        }
+        VerifyResult::Cancelled => return cancelled(ctx),
+    };
+    if ctx.is_cancelled() {
+        return cancelled(ctx);
+    }
+
+    // 8. Final filesystem consistency check (fsck) on the unmounted partition.
+    ctx.progress(0.96, "Checking filesystem");
+    match fsck(ctx, &part, opts.filesystem) {
+        FsckResult::Clean => {
+            ctx.progress(1.0, "Done");
+            match verify_incomplete {
+                None => {
+                    ctx.success(
+                        "Rebuild complete: formatted, verified end-to-end, and fsck reports a clean filesystem.",
+                    );
+                    OpOutcome {
+                        success: true,
+                        summary: "PASS - drive rebuilt, verified, and fsck-clean.".to_string(),
+                    }
+                }
+                Some(_) => {
+                    ctx.success("Rebuild complete: formatted and fsck reports a clean filesystem.");
+                    OpOutcome {
+                        success: true,
+                        summary: "Formatted and fsck-clean (end-to-end verify was incomplete)."
+                            .to_string(),
+                    }
+                }
             }
         }
-        VerifyResult::Cancelled => cancelled(ctx),
+        FsckResult::Errors => {
+            ctx.error("fsck reported filesystem errors on the freshly built filesystem.");
+            fail("Filesystem check (fsck) found errors after rebuild.")
+        }
+        FsckResult::Skipped(msg) => {
+            ctx.warn(format!("Skipped fsck: {msg}"));
+            ctx.progress(1.0, "Done");
+            OpOutcome {
+                success: true,
+                summary: "Formatted and verified; fsck skipped.".to_string(),
+            }
+        }
+        FsckResult::Cancelled => cancelled(ctx),
+    }
+}
+
+enum FsckResult {
+    Clean,
+    Errors,
+    Skipped(String),
+    Cancelled,
+}
+
+/// Run a read-only consistency check on the freshly built (unmounted) filesystem
+/// to prove its integrity. Uses `fsck.exfat -n` / `fsck.vfat -n` so no changes
+/// are made.
+fn fsck(ctx: &OpContext, part: &str, fs: FsKind) -> FsckResult {
+    let (program, args): (&str, Vec<String>) = match fs {
+        FsKind::Exfat => ("fsck.exfat", vec!["-n".into(), part.to_string()]),
+        FsKind::Fat32 => ("fsck.vfat", vec!["-n".into(), part.to_string()]),
+    };
+    ctx.info(format!(
+        "Running {program} to verify filesystem consistency..."
+    ));
+    let res = privileged::run_streaming(program, &args, true, ctx.cancel_flag(), |line| {
+        ctx.info(line.to_string())
+    });
+    match res {
+        Ok(r) if r.cancelled => FsckResult::Cancelled,
+        Ok(r) if r.success() => FsckResult::Clean,
+        Ok(r) => {
+            // fsck exit codes are a bitmask; any non-zero here (with -n) means
+            // uncorrected errors were found.
+            ctx.warn(format!("{program} exited with {}", r.status));
+            FsckResult::Errors
+        }
+        Err(e) => FsckResult::Skipped(format!("could not run {program}: {e}")),
     }
 }
 
@@ -375,9 +444,8 @@ fn verify_filesystem(ctx: &OpContext, part: &str, cancel: &Arc<AtomicBool>) -> V
         false,
         cancel,
         |line| {
-            if let Some(idx) = line.find(" at ") {
-                let mp = line[idx + 4..].trim().trim_end_matches('.').to_string();
-                if !mp.is_empty() {
+            if mountpoint.is_none() {
+                if let Some(mp) = super::mount::parse_mountpoint(line) {
                     mountpoint = Some(mp);
                 }
             }
@@ -404,11 +472,11 @@ fn verify_filesystem(ctx: &OpContext, part: &str, cancel: &Arc<AtomicBool>) -> V
         |line| ctx.info(line.to_string()),
     );
     if matches!(wres, Ok(ref r) if r.cancelled) {
-        let _ = unmount_verify(ctx, part);
+        let _ = super::mount::unmount(ctx, part);
         return VerifyResult::Cancelled;
     }
     if !matches!(wres, Ok(ref r) if r.success()) {
-        let _ = unmount_verify(ctx, part);
+        let _ = super::mount::unmount(ctx, part);
         return VerifyResult::Failed("f3write failed".to_string());
     }
 
@@ -432,14 +500,14 @@ fn verify_filesystem(ctx: &OpContext, part: &str, cancel: &Arc<AtomicBool>) -> V
     );
     if matches!(rres, Ok(ref r) if r.cancelled) {
         cleanup_test_files(ctx, &mountpoint);
-        let _ = unmount_verify(ctx, part);
+        let _ = super::mount::unmount(ctx, part);
         return VerifyResult::Cancelled;
     }
     let read_ok = matches!(rres, Ok(ref r) if r.success());
 
     cleanup_test_files(ctx, &mountpoint);
     sync_disk(ctx);
-    let _ = unmount_verify(ctx, part);
+    let _ = super::mount::unmount(ctx, part);
 
     if !read_ok {
         return VerifyResult::Failed("f3read failed".to_string());
@@ -491,17 +559,6 @@ fn cleanup_test_files(ctx: &OpContext, mountpoint: &str) {
 fn sync_disk(ctx: &OpContext) {
     ctx.info("Syncing...");
     let _ = std::process::Command::new("sync").status();
-}
-
-fn unmount_verify(ctx: &OpContext, part: &str) -> bool {
-    let res = privileged::run_streaming(
-        "udisksctl",
-        &["unmount".into(), "-b".into(), part.to_string()],
-        false,
-        &Arc::new(AtomicBool::new(false)),
-        |line| ctx.info(line.to_string()),
-    );
-    matches!(res, Ok(r) if r.success())
 }
 
 // --- Helpers -------------------------------------------------------------

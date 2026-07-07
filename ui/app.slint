@@ -235,7 +235,7 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         spacing: 8px;
                         Text {
-                            text: "Reads every block to check for errors. No writes are ever made, so a failing drive stays intact and its data remains recoverable.";
+                            text: "Two passes, both read-only: (1) reads every block with badblocks, then (2) mounts each filesystem read-only and reads every file end to end. No writes are ever made, so a failing drive stays intact and its data remains recoverable.";
                             font-size: 12px;
                             color: #bbbbbb;
                             wrap: word-wrap;
