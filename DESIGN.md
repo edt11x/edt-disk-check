@@ -36,7 +36,7 @@ main.rs  --- spawns --->  worker thread (worker.rs)
 | `ops/rate.rs` | Throughput metering (`RateMeter`, smoothed EMA over cumulative-byte samples), `format_rate`, and `parse_rate` (lifts f3write/f3read's own speed from output). |
 | `ops/fileread.rs` | Scan pass 2: enumerate filesystems (lsblk JSON), mount read-only, walk the tree, read every file in-process (metering throughput), classify media vs. non-media read errors. |
 | `ops/scan.rs` | Two-pass read-only scan: pass 1 `badblocks -sv` (0-0.5 progress), pass 2 file-read (0.5-1.0); combines both into one verdict. |
-| `ops/rebuild.rs` | Destructive pipeline: unmount, f3probe (+ failure verdict classification), optional surface test, wipefs, parted, mkfs, f3write/f3read verify, final read-only `fsck`. |
+| `ops/rebuild.rs` | Destructive pipeline: live `ensure_unmounted` before every write, f3probe (+ failure verdict classification), optional surface test, wipefs, parted, mkfs, f3write/f3read verify, final read-only `fsck`; `fail()` always logs to the Log. |
 | `worker.rs` | Runs the chosen op on a thread; triggers diagnostics on failure. |
 | `diagnostics.rs` | On failure, searches kernel logs (`journalctl -k --since`, fallback `dmesg`) for device-related faults. |
 
@@ -69,11 +69,18 @@ main.rs  --- spawns --->  worker thread (worker.rs)
   filesystem (falls back to `findmnt` when `udisksctl mount` reports it is
   already mounted) and reports a concrete reason if a verify step genuinely
   fails.
+- **Unmount before every write:** `ensure_unmounted` live-queries `lsblk` and
+  unmounts (up to 3 rounds) before f3probe, surface test, wipefs, parted, mkfs,
+  and fsck. A one-shot unmount from the device-list snapshot is not enough -
+  desktops remount USB sticks between steps, which is what produced
+  "Surface test failed: /dev/sdX is mounted".
 - **Failures are self-explanatory:** every step logs its exact command first
   (`OpContext::command`, `pkexec`-prefixed when elevated) so a failing step can
-  be re-run verbatim in a terminal. A shared `report_tool_failure` then logs the
-  failing tool's exit status, its own output (up to ~25 verbatim lines), and a
-  hint from `privileged::exit_hint` for common `pkexec` codes (126 =
+  be re-run verbatim in a terminal. `fail()` always writes `FAILED: <summary>`
+  into the Log (the progress caption alone is not enough); `Finished` also
+  mirrors `Result: <summary>` into the Log. A shared `report_tool_failure` then
+  logs the failing tool's exit status, its own output (up to ~25 verbatim lines),
+  and a hint from `privileged::exit_hint` for common `pkexec` codes (126 =
   dismissed/denied, 127 = not found), and returns a `concise_reason` that the
   caller folds into the operation summary (e.g. `f3probe failed: <reason>`).
   `concise_reason` prefers an error-marker line, then falls back to the tool's
@@ -81,7 +88,7 @@ main.rs  --- spawns --->  worker thread (worker.rs)
   this is what killed the vague "exit code N" summaries), then the exit code.
   The surface test additionally lists each bad block as a byte offset + 512-byte
   sector range with the read/write/comparison breakdown, and classifies a
-  badblocks *run* failure (in-use/mounted → lists mounts + `umount` command,
+  badblocks *run* failure (in-use/mounted/busy → lists mounts + `umount` command,
   permission, bad parameter). `f3probe` also runs pre-flight checks (device node
   still present; not write-protected via `lsblk -ndo RO`) so the common
   immediate-failure causes are named before the tool even launches.

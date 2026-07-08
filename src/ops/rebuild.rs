@@ -123,7 +123,7 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
             .rebuild_block_reason()
             .unwrap_or_else(|| "ineligible device".to_string());
         ctx.error(format!("Refusing destructive rebuild: {reason}"));
-        return fail("Blocked by safety guard.");
+        return fail(ctx, "Blocked by safety guard.");
     }
 
     ctx.warn(format!(
@@ -131,11 +131,28 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
         device.path, device.size
     ));
     ctx.info("Each step will request authentication via polkit.");
+    ctx.info(
+        "Before every destructive write step the drive is re-checked and unmounted if needed \
+         (desktops often auto-remount USB sticks between steps).",
+    );
+    if !device.mounted_partitions.is_empty() {
+        ctx.info(format!(
+            "At last device refresh, {} had {} mounted partition(s):",
+            device.path,
+            device.mounted_partitions.len()
+        ));
+        for mp in &device.mounted_partitions {
+            ctx.info(format!("  {} at {}", mp.path, mp.mountpoint));
+        }
+    }
 
-    // 1. Unmount every mounted partition.
+    // 1. Unmount every currently mounted partition (live query, not a stale snapshot).
     ctx.progress(0.02, "Unmounting");
-    if !unmount_all(ctx, device) {
-        return fail("Could not unmount all partitions; aborting before any destructive step.");
+    if !ensure_unmounted(ctx, &device.path, "rebuild start") {
+        return fail(
+            ctx,
+            "Could not unmount all partitions; aborting before any destructive step.",
+        );
     }
     if ctx.is_cancelled() {
         return cancelled(ctx);
@@ -143,6 +160,9 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
 
     // 2. Counterfeit-capacity probe (destructive).
     ctx.progress(0.08, "Probing capacity");
+    if !ensure_unmounted(ctx, &device.path, "f3probe") {
+        return fail(ctx, "Could not unmount before f3probe; aborting.");
+    }
     match f3probe(ctx, device) {
         ProbeResult::Fake => {
             ctx.error(
@@ -154,9 +174,9 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
                  repaired by reformatting - replace it. (If you only want to recover existing \
                  files, cancel and run the read-only Scan, which never writes.)",
             );
-            return fail("Counterfeit or damaged flash detected by f3probe.");
+            return fail(ctx, "Counterfeit or damaged flash detected by f3probe.");
         }
-        ProbeResult::Failed(reason) => return fail(&format!("f3probe failed: {reason}")),
+        ProbeResult::Failed(reason) => return fail(ctx, &format!("f3probe failed: {reason}")),
         ProbeResult::Cancelled => return cancelled(ctx),
         ProbeResult::Real => {}
     }
@@ -164,17 +184,26 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
     // 3. Optional full surface test (destructive, slow).
     if opts.surface_test {
         ctx.progress(0.15, "Surface test");
+        if !ensure_unmounted(ctx, &device.path, "surface test (badblocks -w)") {
+            return fail(
+                ctx,
+                "Could not unmount before surface test; aborting (badblocks refuses a mounted device).",
+            );
+        }
         match surface_test(ctx, device, opts.surface_full_patterns) {
             SurfaceResult::Clean => {}
             SurfaceResult::Cancelled => return cancelled(ctx),
             SurfaceResult::Bad { count } => {
-                return fail(&format!(
-                    "Surface test failed: {count} bad block(s) found (see the log for the \
+                return fail(
+                    ctx,
+                    &format!(
+                        "Surface test failed: {count} bad block(s) found (see the log for the \
                      block/sector list); not formatting a bad drive."
-                ));
+                    ),
+                );
             }
             SurfaceResult::Failed(reason) => {
-                return fail(&format!("Surface test failed: {reason}"));
+                return fail(ctx, &format!("Surface test failed: {reason}"));
             }
         }
     } else {
@@ -186,12 +215,18 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
 
     // 4. Wipe old signatures.
     ctx.progress(0.55, "Wiping signatures");
+    if !ensure_unmounted(ctx, &device.path, "wipefs") {
+        return fail(ctx, "Could not unmount before wipefs; aborting.");
+    }
     if !step(ctx, "wipefs", &["-a".into(), device.path.clone()], "wipefs") {
-        return fail("wipefs failed.");
+        return fail(ctx, "wipefs failed.");
     }
 
     // 5. New MBR partition table + single partition.
     ctx.progress(0.6, "Partitioning");
+    if !ensure_unmounted(ctx, &device.path, "parted") {
+        return fail(ctx, "Could not unmount before partitioning; aborting.");
+    }
     if !step(
         ctx,
         "parted",
@@ -203,7 +238,7 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
         ],
         "parted mklabel",
     ) {
-        return fail("parted mklabel failed.");
+        return fail(ctx, "parted mklabel failed.");
     }
     if !step(
         ctx,
@@ -218,18 +253,21 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
         ],
         "parted mkpart",
     ) {
-        return fail("parted mkpart failed.");
+        return fail(ctx, "parted mkpart failed.");
     }
 
     // Let the kernel/udev pick up the new partition.
     let part = match wait_for_partition(ctx, device) {
         Some(p) => p,
-        None => return fail("New partition node did not appear."),
+        None => return fail(ctx, "New partition node did not appear."),
     };
     ctx.info(format!("New partition: {part}"));
 
     // 6. Format.
     ctx.progress(0.7, "Formatting");
+    if !ensure_unmounted(ctx, &device.path, "mkfs") {
+        return fail(ctx, "Could not unmount before formatting; aborting.");
+    }
     let label = sanitize_label(&opts.label);
     let format_ok = match opts.filesystem {
         FsKind::Exfat => step(
@@ -252,7 +290,7 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
         ),
     };
     if !format_ok {
-        return fail("Filesystem creation failed.");
+        return fail(ctx, "Filesystem creation failed.");
     }
     ctx.success(format!(
         "Formatted {part} as {} labelled {label}.",
@@ -269,7 +307,7 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
         VerifyResult::Ok => None,
         VerifyResult::Corrupted => {
             ctx.error("f3read found corrupted/lost/overwritten data - the drive is unreliable.");
-            return fail("Verification failed: data integrity errors.");
+            return fail(ctx, "Verification failed: data integrity errors.");
         }
         VerifyResult::Failed(msg) => {
             ctx.warn(format!(
@@ -285,6 +323,9 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
 
     // 8. Final filesystem consistency check (fsck) on the unmounted partition.
     ctx.progress(0.96, "Checking filesystem");
+    if !ensure_unmounted(ctx, &device.path, "fsck") {
+        return fail(ctx, "Could not unmount before fsck; aborting.");
+    }
     match fsck(ctx, &part, opts.filesystem) {
         FsckResult::Clean => {
             ctx.progress(1.0, "Done");
@@ -311,7 +352,7 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
         }
         FsckResult::Errors => {
             ctx.error("fsck reported filesystem errors on the freshly built filesystem.");
-            fail("Filesystem check (fsck) found errors after rebuild.")
+            fail(ctx, "Filesystem check (fsck) found errors after rebuild.")
         }
         FsckResult::Skipped(msg) => {
             ctx.warn(format!("Skipped fsck: {msg}"));
@@ -362,49 +403,134 @@ fn fsck(ctx: &OpContext, part: &str, fs: FsKind) -> FsckResult {
 
 // --- Steps ---------------------------------------------------------------
 
-fn unmount_all(ctx: &OpContext, device: &Device) -> bool {
-    if device.mounted_partitions.is_empty() {
-        ctx.info("No mounted partitions to unmount.");
-        return true;
-    }
-    for mp in &device.mounted_partitions {
-        ctx.info(format!("Unmounting {} (at {})", mp.path, mp.mountpoint));
-        let umount_args = [mp.path.clone()];
-        ctx.command("umount", &umount_args, true);
-        let res =
-            privileged::run_streaming("umount", &umount_args, true, ctx.cancel_flag(), |line| {
-                ctx.info(line.to_string())
-            });
-        match res {
-            Ok(r) if r.success() => {}
-            Ok(r) if r.cancelled => return false,
-            Ok(_) => {
-                // umount can fail if already unmounted; re-check by trying lazy unmount.
-                ctx.warn(format!(
-                    "Initial umount of {} failed; retrying with udisks.",
-                    mp.path
+/// Live-query every currently mounted partition under `device_path` and unmount
+/// them. Unlike the old snapshot-based path (which only knew about mounts that
+/// existed when the device list was last refreshed), this re-reads `lsblk` so
+/// a desktop auto-remount between steps is caught before the next destructive
+/// write. Returns `false` if anything is still mounted afterwards.
+fn ensure_unmounted(ctx: &OpContext, device_path: &str, before_step: &str) -> bool {
+    ctx.info(format!(
+        "Checking that {device_path} is fully unmounted before {before_step}..."
+    ));
+    // Up to a few rounds: unmount what we see, re-query (the desktop may race
+    // us and remount), and only proceed when a fresh query shows nothing.
+    for attempt in 1..=3 {
+        let mounts = current_mounts(device_path);
+        if mounts.is_empty() {
+            if attempt == 1 {
+                ctx.info(format!("{device_path} is not mounted; proceeding."));
+            } else {
+                ctx.info(format!(
+                    "{device_path} is now fully unmounted (confirmed after attempt {attempt})."
                 ));
-                let unmount_args = ["unmount".to_string(), "-b".to_string(), mp.path.clone()];
-                ctx.command("udisksctl", &unmount_args, false);
-                let res2 = privileged::run_streaming(
-                    "udisksctl",
-                    &unmount_args,
-                    false,
-                    ctx.cancel_flag(),
-                    |line| ctx.info(line.to_string()),
-                );
-                if !matches!(res2, Ok(r) if r.success()) {
-                    ctx.error(format!("Failed to unmount {}.", mp.path));
-                    return false;
-                }
             }
-            Err(e) => {
-                ctx.error(format!("umount error: {e}"));
+            return true;
+        }
+        ctx.warn(format!(
+            "{device_path} has {} mount(s) before {before_step} (attempt {attempt}/3):",
+            mounts.len()
+        ));
+        for m in &mounts {
+            ctx.warn(format!("  {m}"));
+        }
+        for m in &mounts {
+            let Some((path, _at)) = m.split_once(" at ") else {
+                continue;
+            };
+            if !unmount_one(ctx, path) {
+                ctx.error(format!(
+                    "Failed to unmount {path}. Close any file-manager window open on the drive, \
+                     then retry. Manual command:  sudo umount {path}"
+                ));
                 return false;
             }
         }
+        // Brief pause so udisks/desktop settle before we re-check.
+        thread::sleep(Duration::from_millis(400));
     }
-    true
+    let still = current_mounts(device_path);
+    if still.is_empty() {
+        return true;
+    }
+    ctx.error(format!(
+        "{device_path} is STILL mounted after unmount attempts; refusing to run {before_step}:"
+    ));
+    for m in &still {
+        ctx.error(format!("  {m}"));
+    }
+    ctx.info(format!(
+        "Manual command to clear mounts:  sudo umount {device_path}?*"
+    ));
+    false
+}
+
+/// Unmount a single partition/device node. Tries `umount` via pkexec, then
+/// `udisksctl unmount` as a fallback. Returns `true` if either command
+/// succeeded (or the node was already unmounted); the caller re-queries mounts
+/// to confirm.
+fn unmount_one(ctx: &OpContext, path: &str) -> bool {
+    ctx.info(format!("Unmounting {path}..."));
+    let umount_args = [path.to_string()];
+    ctx.command("umount", &umount_args, true);
+    let mut umount_output: Vec<String> = Vec::new();
+    let res = privileged::run_streaming("umount", &umount_args, true, ctx.cancel_flag(), |line| {
+        umount_output.push(line.to_string());
+        ctx.info(line.to_string());
+    });
+    match res {
+        Ok(r) if r.success() => return true,
+        Ok(r) if r.cancelled => return false,
+        Ok(r) => {
+            // "not mounted" is fine - treat as success for our purposes.
+            let joined = umount_output.join("\n").to_lowercase();
+            if joined.contains("not mounted") || joined.contains("no mount") {
+                ctx.info(format!("{path} was already unmounted."));
+                return true;
+            }
+            ctx.warn(format!(
+                "umount of {path} failed ({}); retrying with udisksctl.",
+                r.status
+            ));
+        }
+        Err(e) => {
+            ctx.warn(format!(
+                "umount error on {path}: {e}; retrying with udisksctl."
+            ));
+        }
+    }
+    let unmount_args = ["unmount".to_string(), "-b".to_string(), path.to_string()];
+    ctx.command("udisksctl", &unmount_args, false);
+    let mut udisks_output: Vec<String> = Vec::new();
+    let res2 = privileged::run_streaming(
+        "udisksctl",
+        &unmount_args,
+        false,
+        ctx.cancel_flag(),
+        |line| {
+            udisks_output.push(line.to_string());
+            ctx.info(line.to_string());
+        },
+    );
+    match res2 {
+        Ok(r) if r.success() => true,
+        Ok(r) if r.cancelled => false,
+        Ok(r) => {
+            let joined = udisks_output.join("\n").to_lowercase();
+            if joined.contains("not mounted") || joined.contains("isn't mounted") {
+                ctx.info(format!("{path} was already unmounted (udisks)."));
+                return true;
+            }
+            report_tool_failure(ctx, "udisksctl unmount", &r.status, &udisks_output);
+            // Soft-fail: ensure_unmounted re-queries and decides. A race where
+            // the desktop unmounted between our attempt and the next query is
+            // fine; a still-mounted node will be caught on the next attempt.
+            true
+        }
+        Err(e) => {
+            ctx.error(format!("udisksctl unmount error on {path}: {e}"));
+            false
+        }
+    }
 }
 
 enum ProbeResult {
@@ -750,13 +876,27 @@ fn surface_test(ctx: &OpContext, device: &Device, full_patterns: bool) -> Surfac
 fn report_surface_failure_guidance(ctx: &OpContext, device: &Device, output: &[String]) {
     let joined = output.join("\n").to_lowercase();
 
-    if joined.contains("in use") || joined.contains("not safe") || joined.contains("apparently") {
+    // badblocks says things like "/dev/sdb is apparently in use by the system;
+    // it's not safe to run badblocks!" OR simply "/dev/sdb is mounted". Match
+    // all of those so the user gets the right next steps.
+    if joined.contains("in use")
+        || joined.contains("not safe")
+        || joined.contains("apparently")
+        || joined.contains("is mounted")
+        || joined.contains("busy")
+    {
         ctx.error(format!(
-            "{} (or one of its partitions) is in use, so badblocks refused to write to it.",
+            "{} (or one of its partitions) is mounted or in use, so badblocks refused to write to it.",
             device.path
         ));
         let mounts = current_mounts(&device.path);
-        if !mounts.is_empty() {
+        if mounts.is_empty() {
+            ctx.warn(
+                "No mounts are visible via lsblk right now - the desktop may have remounted and \
+                 unmounted again, or another process (file manager, antivirus, indexer) may be \
+                 holding the device open.",
+            );
+        } else {
             ctx.error("Still mounted right now:");
             for m in &mounts {
                 ctx.error(format!("  {m}"));
@@ -764,13 +904,16 @@ fn report_surface_failure_guidance(ctx: &OpContext, device: &Device, output: &[S
         }
         ctx.info("What you can do next:");
         ctx.info(
-            "  - The desktop may have auto-mounted a partition after it was unmounted. Close any \
-             file-manager window open on the drive, then retry the rebuild.",
+            "  - Close any file-manager window open on the drive (desktops auto-mount USB sticks \
+             and remount them between steps).",
         );
         ctx.info(format!(
             "  - Unmount everything on it manually, then retry:  sudo umount {}?*",
             device.path
         ));
+        ctx.info(
+            "  - Re-run the rebuild; the app now re-checks and unmounts before every write step.",
+        );
         return;
     }
     if joined.contains("permission")
@@ -816,12 +959,20 @@ fn current_mounts(device_path: &str) -> Vec<String> {
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
-            let (path, mountpoint) = line.split_once(' ')?;
-            let mountpoint = mountpoint.trim();
-            if mountpoint.is_empty() {
+            // PATH is the first whitespace-separated field; the rest of the line
+            // is the mountpoint (which may itself contain spaces).
+            let line = line.trim();
+            if line.is_empty() {
+                return None;
+            }
+            let (path, rest) = match line.split_once(char::is_whitespace) {
+                Some((p, r)) => (p, r.trim()),
+                None => return None,
+            };
+            if rest.is_empty() {
                 None
             } else {
-                Some(format!("{path} at {mountpoint}"))
+                Some(format!("{path} at {rest}"))
             }
         })
         .collect()
@@ -1105,7 +1256,15 @@ fn sanitize_label(label: &str) -> String {
     }
 }
 
-fn fail(msg: &str) -> OpOutcome {
+fn fail(ctx: &OpContext, msg: &str) -> OpOutcome {
+    // CRITICAL: the status/progress caption alone is not enough - the Log is
+    // where the user looks for diagnosis and the exact command to re-run. Every
+    // failure path must write the summary into the Log, not only into OpOutcome.
+    ctx.error(format!("FAILED: {msg}"));
+    ctx.info(
+        "See the log lines above for the exact command that was run and any tool output. \
+         You can copy that command into a terminal to reproduce the failure.",
+    );
     OpOutcome {
         success: false,
         summary: msg.to_string(),

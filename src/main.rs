@@ -244,6 +244,18 @@ fn drain_updates(
                     }
                 }
                 Ok(Update::Finished(outcome)) => {
+                    // Always mirror the final summary into the Log so a failure
+                    // that somehow skipped ctx.error/warn still leaves a visible
+                    // trail (the progress caption alone is easy to miss).
+                    let level = if outcome.success {
+                        model::LogLevel::Success
+                    } else {
+                        model::LogLevel::Error
+                    };
+                    log_model.push(LogEntry {
+                        text: SharedString::from(format!("Result: {}", outcome.summary)),
+                        level: level_to_int(level),
+                    });
                     finished = Some(outcome.summary);
                     break;
                 }

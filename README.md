@@ -43,19 +43,22 @@ scan, the file-read pass, the destructive surface test, and f3write/f3read.
 The button that started the running test stays highlighted so it is always clear
 which operation is in progress.
 
-**Destructive rebuild (gated):** mirrors the manual workflow:
-1. Unmount every mounted partition.
+**Destructive rebuild (gated):** mirrors the manual workflow. Before every
+destructive write step the drive is live-checked and unmounted if needed
+(desktops often remount USB sticks between steps):
+1. Unmount every currently mounted partition (live `lsblk` query, not a stale
+   snapshot).
 2. `f3probe --destructive --time-ops` - detects counterfeit/fake-capacity flash
-   (halts if fake).
+   (halts if fake); unmount check first.
 3. Optional full `badblocks -w` surface test (4 patterns, or a single random
-   pass).
+   pass); unmount check first.
 4. `wipefs -a`, then a fresh MBR (`msdos`) table with one partition
-   (`parted mkpart primary 1MiB 100%`).
-5. `mkfs.exfat` (or `mkfs.vfat -F 32`).
+   (`parted mkpart primary 1MiB 100%`); unmount check first.
+5. `mkfs.exfat` (or `mkfs.vfat -F 32`); unmount check first.
 6. End-to-end verify: mount via `udisksctl`, `f3write` then `f3read`, clean up
    `*.h2w`, `sync`, unmount.
 7. Final consistency check: `fsck.exfat -n` (or `fsck.vfat -n`) on the
-   unmounted, freshly built filesystem to prove its integrity.
+   unmounted, freshly built filesystem (unmount check first).
 
 ## Installing
 
@@ -155,7 +158,10 @@ Reading the kernel log usually requires root on modern distros
 Every step logs the exact command it is about to run first (with the `pkexec`
 prefix for elevated steps), for example
 `$ pkexec badblocks -wsv -b 4096 -t random /dev/sdX`, so if a step fails you can
-copy that line and re-run it in a terminal to see the tool's own messages.
+copy that line and re-run it in a terminal to see the tool's own messages. Every
+failure also writes `FAILED: …` (and a final `Result: …`) into the **Log** panel
+itself - not only into the progress caption - so diagnosis is always visible
+there.
 
 When a privileged step itself fails (e.g. `f3probe`, `badblocks`), the app logs
 the tool's exit status, its own output (up to the last ~25 lines, verbatim), and

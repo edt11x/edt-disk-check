@@ -221,7 +221,7 @@ export component AppWindow inherits Window {
                             if !device.can-rebuild: Text {
                                 text: device.block-reason;
                                 font-size: 11px;
-                                color: #ffcc80;
+                                color: #ef6c00;
                             }
                         }
                     }
@@ -288,7 +288,7 @@ export component AppWindow inherits Window {
                         if root.has-selection() && !root.selected().can-rebuild: Text {
                             text: root.selected().block-reason;
                             font-size: 12px;
-                            color: #ffcc80;
+                            color: #ef6c00;
                             wrap: word-wrap;
                         }
                         HorizontalLayout {
@@ -360,12 +360,16 @@ export component AppWindow inherits Window {
             min-height: 220px;
             ListView {
                 for entry in root.log-entries: Text {
+                    // Width must be set so wrap: word-wrap can compute a height;
+                    // without it, Slint ListView items can collapse to 0px and
+                    // the Log looks empty even when entries were pushed.
+                    width: parent.width - 16px;
                     text: entry.text;
                     font-family: "monospace";
                     font-size: 12px;
                     wrap: word-wrap;
                     color: entry.level == 2 ? #ff5252
-                         : entry.level == 1 ? #ffb300
+                         : entry.level == 1 ? #ef6c00
                          : entry.level == 3 ? #69f0ae
                          : #f5f5f5;
                 }

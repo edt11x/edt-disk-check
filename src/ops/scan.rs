@@ -37,12 +37,14 @@ pub fn run(ctx: &OpContext, device: &Device) -> OpOutcome {
             };
         }
         Pass1::FailedToStart(e) => {
+            ctx.error(format!("FAILED: Scan failed to start: {e}"));
             return OpOutcome {
                 success: false,
                 summary: format!("Scan failed to start: {e}"),
             };
         }
         Pass1::ProcessFailed(status) => {
+            ctx.error(format!("FAILED: badblocks reported failure ({status})."));
             return OpOutcome {
                 success: false,
                 summary: format!("badblocks reported failure ({status})."),

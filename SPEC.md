@@ -128,37 +128,49 @@ Scanning is allowed on any enumerated disk (system/non-USB included).
 Only reachable after the 3-step confirmation. Re-asserts eligibility (S1) first.
 Each step is `pkexec`-elevated. Progress fractions in parentheses.
 
-1. **Unmount** all mounted partitions (`umount`, fallback `udisksctl unmount`) (0.02).
-2. **f3probe** `--destructive --time-ops <device>` (0.08). Pre-flight first: if
-   the device node no longer exists, or it is write-protected (`lsblk -ndo RO`
-   returns `1`), abort with that precise reason before launching the tool. If
-   output indicates counterfeit/"bad news"/damaged → **halt** (S4) with a
-   plain-language verdict and a data-recovery hint. No explicit verdict but clean
-   exit → treat as genuine with a warning. On any non-zero exit, classify the
-   failure from f3probe's own output into a **verdict** the user can act on
-   (`classify_probe_failure`): *Damaged* (unreadable/unwritable blocks → replace),
-   *MediaError* (I/O/EIO/`read_all` → recover data then replace), *Erratic*
+**Unmount-before-write invariant:** before *every* destructive write step
+(f3probe, surface test, wipefs, parted, mkfs, fsck), `ensure_unmounted` live-
+queries `lsblk -nro PATH,MOUNTPOINT` (not a stale device-list snapshot) and
+unmounts any mounts (`umount` via pkexec, fallback `udisksctl unmount`), up to
+three rounds with a short settle delay. Desktops often auto-remount USB sticks
+between steps; a stale one-shot unmount at the start is not enough. If anything
+is still mounted after the attempts, the pipeline aborts and logs the remaining
+mounts plus `sudo umount <device>?*`.
+
+1. **Unmount** (0.02): initial `ensure_unmounted` before any write; also logs any
+   mounts known from the last device refresh for context.
+2. **f3probe** `--destructive --time-ops <device>` (0.08), after another
+   `ensure_unmounted`. Pre-flight first: if the device node no longer exists, or
+   it is write-protected (`lsblk -ndo RO` returns `1`), abort with that precise
+   reason before launching the tool. If output indicates counterfeit/"bad
+   news"/damaged → **halt** (S4) with a plain-language verdict and a
+   data-recovery hint. No explicit verdict but clean exit → treat as genuine
+   with a warning. On any non-zero exit, classify the failure from f3probe's own
+   output into a **verdict** the user can act on (`classify_probe_failure`):
+   *Damaged* (unreadable/unwritable blocks → replace), *MediaError*
+   (I/O/EIO/`read_all` → recover data then replace), *Erratic*
    (assertion/aborted → retry once on another port/cable, else replace),
    *NoOutput*, or *Other*. Always log a "What you can do next" block (reseat on a
    different port/cable, run `f3probe --verbose`, use the read-only Scan to check
    or recover files) and fold a concise reason into the summary. The kernel-log
    investigation (§4.4) then runs.
 3. **Surface test (optional)** `badblocks -wsv -b 4096 [-t random] <device>`
-   (0.15–0.55). Any bad blocks → abort (do not format a bad drive). Bad blocks
-   are listed individually in the log, translating badblocks' block numbers into
-   byte offsets and 512-byte sector ranges, plus the `(read/write/comparison)`
-   error breakdown. If badblocks itself exits non-zero, the failure is reported
-   with its own output and targeted guidance (`report_surface_failure_guidance`):
-   *in use / not safe* (a partition is mounted - lists current mounts and the
-   `umount` command), *permission*, or *bad parameter* (points at the logged
-   command), else a generic "re-run the shown command" hint.
-4. **Wipe signatures** `wipefs -a <device>` (0.55).
+   (0.15–0.55), after `ensure_unmounted`. Any bad blocks → abort (do not format a
+   bad drive). Bad blocks are listed individually in the log, translating
+   badblocks' block numbers into byte offsets and 512-byte sector ranges, plus
+   the `(read/write/comparison)` error breakdown. If badblocks itself exits
+   non-zero, the failure is reported with its own output and targeted guidance
+   (`report_surface_failure_guidance`): *in use / not safe / is mounted / busy*
+   (lists current mounts and the `umount` command), *permission*, or *bad
+   parameter* (points at the logged command), else a generic "re-run the shown
+   command" hint.
+4. **Wipe signatures** `wipefs -a <device>` (0.55), after `ensure_unmounted`.
 5. **Partition** `parted <device> --script mklabel msdos` then
-   `parted <device> --script mkpart primary 1MiB 100%` (0.6); wait for the new
-   partition node (`udevadm settle` + poll).
-6. **Format** (0.7): exFAT → `mkfs.exfat -L <LABEL> <part>`; FAT32 →
-   `mkfs.vfat -F 32 -n <LABEL> <part>`. Label sanitized: keep `[A-Za-z0-9_-]`,
-   uppercase, ≤ 11 chars, default `USBDRIVE`.
+   `parted <device> --script mkpart primary 1MiB 100%` (0.6), after
+   `ensure_unmounted`; wait for the new partition node (`udevadm settle` + poll).
+6. **Format** (0.7), after `ensure_unmounted`: exFAT → `mkfs.exfat -L <LABEL>
+   <part>`; FAT32 → `mkfs.vfat -F 32 -n <LABEL> <part>`. Label sanitized: keep
+   `[A-Za-z0-9_-]`, uppercase, ≤ 11 chars, default `USBDRIVE`.
 7. **Verify end-to-end** (0.8–0.95): `udisksctl mount`, `f3write <mp>/`,
    `f3read <mp>/`, detect non-zero lost/corrupted/overwritten sectors, remove
    `*.h2w`, `sync`, unmount. The write/read throughput f3 prints is parsed
@@ -170,9 +182,9 @@ Each step is `pkexec`-elevated. Progress fractions in parentheses.
    genuine mount/tooling problem → "formatted but verify incomplete" (still
    success), and every failure path carries a concise reason (from the tool's
    output/exit code) into both the log and the summary.
-8. **fsck** (0.96–1.0): read-only consistency check on the unmounted partition:
-   exFAT → `fsck.exfat -n <part>`; FAT32 → `fsck.vfat -n <part>`. Non-zero exit
-   → fail; missing tool → skip with warning.
+8. **fsck** (0.96–1.0), after `ensure_unmounted`: read-only consistency check on
+   the unmounted partition: exFAT → `fsck.exfat -n <part>`; FAT32 →
+   `fsck.vfat -n <part>`. Non-zero exit → fail; missing tool → skip with warning.
 
 Partition path derivation: append `1` normally, `p1` when the disk name ends in a
 digit (nvme/mmc).
@@ -195,6 +207,12 @@ On any failure that is **not** a user cancellation, the worker calls
 runs (`OpContext::command`, with the `pkexec` prefix for elevated steps), so any
 failing step can be copied and re-run in a terminal, e.g.
 `$ pkexec badblocks -wsv -b 4096 -t random /dev/sdX`.
+
+**Log must never be empty on failure:** `fail()` always writes `FAILED: <summary>`
+into the Log (not only into the progress/status caption). When `Finished` is
+drained, the UI also mirrors `Result: <summary>` into the Log. Warn-level and
+"System disk…" block-reason text use a darker orange (`#ef6c00`). Log `ListView`
+items set an explicit width so wrapped lines get a non-zero height.
 
 Additionally, when a privileged tool step itself fails, log its exit status, its
 own output (up to the last ~25 non-empty lines, verbatim), and a hint for common
