@@ -9,12 +9,14 @@ pub mod rate;
 pub mod rebuild;
 pub mod scan;
 
+use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::model::{LogLine, OpOutcome, Update};
+use crate::privileged::{self, RunResult};
 
 /// Handed to each operation so it can emit log lines and progress and check for
 /// cancellation, without knowing anything about the UI.
@@ -73,7 +75,80 @@ impl OpContext {
     /// terminal. Central to making failures self-diagnosable.
     pub fn command(&self, program: &str, args: &[String], privileged: bool) {
         let prefix = if privileged { "pkexec " } else { "" };
-        self.info(format!("$ {prefix}{program} {}", args.join(" ")));
+        let joined = args.join(" ");
+        if joined.is_empty() {
+            self.info(format!("$ {prefix}{program}"));
+        } else {
+            self.info(format!("$ {prefix}{program} {joined}"));
+        }
+    }
+
+    /// Run an external command and **always** write a complete trail to the Log:
+    /// step name, exact command line, live tool output (via `on_line`), and the
+    /// final return code (or launch error). On non-zero exit, also dumps the
+    /// captured output tail and any `pkexec` hint. This is the only supported
+    /// way to invoke tools from operations - call sites must not bypass it.
+    pub fn run_command(
+        &self,
+        step: &str,
+        program: &str,
+        args: &[String],
+        privileged: bool,
+        mut on_line: impl FnMut(&str),
+    ) -> Result<RunResult, String> {
+        self.info(format!("--- Step: {step} ---"));
+        self.command(program, args, privileged);
+
+        let mut captured: Vec<String> = Vec::new();
+        let result =
+            privileged::run_streaming(program, args, privileged, self.cancel_flag(), |line| {
+                // Skip pure progress-meter noise from the Log, but still forward
+                // it to the caller (for progress bars / rate meters).
+                if !crate::ops::badblocks::is_progress_line(line) {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        captured.push(trimmed.to_string());
+                        self.info(format!("  | {trimmed}"));
+                    }
+                }
+                on_line(line);
+            });
+
+        match result {
+            Ok(r) if r.cancelled => {
+                self.warn(format!(
+                    "← {program}: cancelled by user (status {})",
+                    format_exit(&r.status)
+                ));
+                Ok(r)
+            }
+            Ok(r) if r.status.success() => {
+                self.info(format!("← {program}: OK ({})", format_exit(&r.status)));
+                Ok(r)
+            }
+            Ok(r) => {
+                self.error(format!("← {program}: FAILED ({})", format_exit(&r.status)));
+                if captured.is_empty() {
+                    self.warn(format!(
+                        "{program} produced no output before failing. Re-run the exact `$` command \
+                         shown above in a terminal to see its own messages."
+                    ));
+                }
+                if let Some(hint) = privileged::exit_hint(&r.status) {
+                    self.warn(format!("Hint: {hint}"));
+                }
+                Ok(r)
+            }
+            Err(e) => {
+                self.error(format!("← {program}: could not launch: {e}"));
+                self.info(format!(
+                    "Re-run manually: $ {}{program} {}",
+                    if privileged { "pkexec " } else { "" },
+                    args.join(" ")
+                ));
+                Err(e.to_string())
+            }
+        }
     }
 
     pub fn progress(&self, fraction: f32, phase: impl Into<String>) {
@@ -109,5 +184,12 @@ impl OpContext {
 
     pub fn finish(&self, outcome: OpOutcome) {
         let _ = self.tx.send(Update::Finished(outcome));
+    }
+}
+
+fn format_exit(status: &ExitStatus) -> String {
+    match status.code() {
+        Some(c) => format!("exit {c}"),
+        None => "terminated by signal".to_string(),
     }
 }

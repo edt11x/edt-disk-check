@@ -7,8 +7,6 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use crate::privileged;
-
 use super::OpContext;
 
 /// Extract the mountpoint from a `udisksctl mount` success line, e.g.
@@ -48,20 +46,24 @@ pub fn mount(
     read_only: bool,
     cancel: &Arc<AtomicBool>,
 ) -> Option<String> {
+    let _ = cancel; // cancellation is polled inside run_command via ctx.cancel_flag()
     let mut args = vec!["mount".to_string(), "-b".to_string(), part.to_string()];
     if read_only {
         args.push("-o".to_string());
         args.push("ro".to_string());
     }
-    ctx.command("udisksctl", &args, false);
     let mut mountpoint: Option<String> = None;
-    let res = privileged::run_streaming("udisksctl", &args, false, cancel, |line| {
+    let step = if read_only {
+        "mount read-only (udisksctl)"
+    } else {
+        "mount (udisksctl)"
+    };
+    let res = ctx.run_command(step, "udisksctl", &args, false, |line| {
         if mountpoint.is_none() {
             if let Some(mp) = parse_mountpoint(line) {
                 mountpoint = Some(mp);
             }
         }
-        ctx.info(line.to_string());
     });
     match res {
         Ok(r) if r.success() => mountpoint,
@@ -72,14 +74,7 @@ pub fn mount(
 /// Unmount `part` via udisksctl. Best-effort; returns whether it succeeded.
 pub fn unmount(ctx: &OpContext, part: &str) -> bool {
     let args = ["unmount".to_string(), "-b".to_string(), part.to_string()];
-    ctx.command("udisksctl", &args, false);
-    let res = privileged::run_streaming(
-        "udisksctl",
-        &args,
-        false,
-        &Arc::new(AtomicBool::new(false)),
-        |line| ctx.info(line.to_string()),
-    );
+    let res = ctx.run_command("unmount (udisksctl)", "udisksctl", &args, false, |_| {});
     matches!(res, Ok(r) if r.success())
 }
 

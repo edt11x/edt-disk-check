@@ -162,14 +162,17 @@ fn block_scan_pass(ctx: &OpContext, device: &Device) -> Pass1 {
         "4096".to_string(),
         device.path.clone(),
     ];
-    ctx.command("badblocks", &args, true);
 
     let mut bad_blocks: Vec<String> = Vec::new();
     let mut reported_count: Option<u64> = None;
     let mut progress = ProgressTracker::new(4096);
 
-    let result =
-        crate::privileged::run_streaming("badblocks", &args, true, ctx.cancel_flag(), |line| {
+    let result = ctx.run_command(
+        "block scan (badblocks -sv -f)",
+        "badblocks",
+        &args,
+        true,
+        |line| {
             if let Some((fraction, detail, rate)) = progress.observe(line) {
                 let rate_label = if rate.is_empty() {
                     String::new()
@@ -184,25 +187,18 @@ fn block_scan_pass(ctx: &OpContext, device: &Device) -> Pass1 {
             } else if badblocks::is_lba_line(line) {
                 bad_blocks.push(line.trim().to_string());
             }
-
-            if !badblocks::is_progress_line(line) {
-                ctx.info(line.to_string());
-            }
-        });
+        },
+    );
 
     let result = match result {
         Ok(r) => r,
-        Err(e) => {
-            ctx.error(format!("Failed to run badblocks: {e}"));
-            return Pass1::FailedToStart(e.to_string());
-        }
+        Err(e) => return Pass1::FailedToStart(e),
     };
 
     if result.cancelled {
         return Pass1::Cancelled;
     }
     if !result.status.success() {
-        ctx.error(format!("badblocks exited with {}", result.status));
         return Pass1::ProcessFailed(result.status.to_string());
     }
 

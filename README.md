@@ -155,25 +155,17 @@ Reading the kernel log usually requires root on modern distros
 (`kernel.dmesg_restrict=1`, journal ACLs), so this step also goes through
 `pkexec` and may prompt for authentication.
 
-Every step logs the exact command it is about to run first (with the `pkexec`
-prefix for elevated steps), for example
-`$ pkexec badblocks -wsv -b 4096 -t random /dev/sdX`, so if a step fails you can
-copy that line and re-run it in a terminal to see the tool's own messages. Every
-failure also writes `FAILED: …` (and a final `Result: …`) into the **Log** panel
-itself - not only into the progress caption - so diagnosis is always visible
-there.
-
-When a privileged step itself fails (e.g. `f3probe`, `badblocks`), the app logs
-the tool's exit status, its own output (up to the last ~25 lines, verbatim), and
-a hint for the common `pkexec` exit codes (126 = authentication dismissed/denied,
-127 = tool not installed), and it carries a concise reason into the operation
-summary itself (for example `f3probe failed: device is write-protected
-(read-only)` rather than a bare `f3probe failed`). The concise reason is taken
-from an error line in the output, or failing that the tool's last printed line
-(a CLI's final line is almost always its real error message), so you no longer
-get an opaque "exit code 1". Before running `f3probe`, the app also checks that
-the device node still exists and is not write-protected (`lsblk -ndo RO`), so the
-most common causes of an immediate failure are named precisely.
+Every external command goes through one helper that always writes a full trail
+into the scrollable **Log** panel: step name, exact `$ [pkexec] …` command,
+tool output, and `← tool: OK (exit 0)` / `← tool: FAILED (exit N)`. Example:
+`$ pkexec badblocks -wsv -b 4096 -t random /dev/sdX`. Copy that line into a
+terminal to reproduce a failure. Failures also add `FAILED: …` and a final
+`Result: …` in the Log (not only the progress caption). On non-zero exit the
+Log includes any `pkexec` hint (126 = auth dismissed/denied, 127 = not
+installed) and a concise reason is carried into the operation summary (e.g.
+`f3probe failed: device is write-protected (read-only)`). Before running
+`f3probe`, the app also checks that the device node still exists and is not
+write-protected (`lsblk -ndo RO`).
 
 When the destructive **surface test** (`badblocks -w`) finds bad blocks, each one
 is listed as a byte offset and 512-byte sector range together with the

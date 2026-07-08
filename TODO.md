@@ -26,12 +26,12 @@ Ordered roughly by value. See `PLAN.md` for context.
       block's byte offset + sector range and the read/write/comparison breakdown,
       and that an "in use"/permission/bad-param badblocks failure yields the
       targeted guidance.
-- [ ] Confirm every step's exact command is logged before it runs (pkexec-prefixed
-      where elevated) and can be copy-pasted to reproduce a failure manually.
+- [ ] Confirm the Log scroll pane shows every step (`--- Step: ---`), `$` command,
+      tool output, and `← tool: OK/FAILED (exit N)` live during a real rebuild,
+      and that failures also show `FAILED:` / `Result:` lines.
 - [ ] Confirm a rebuild with the desktop auto-mounting the stick between steps
       still unmounts before each write (no more "is mounted" surface-test abort
-      from a stale one-shot unmount), and that every failure shows `FAILED:` /
-      `Result:` lines in the Log panel (not only in the progress caption).
+      from a stale one-shot unmount).
 - [ ] Verify `.deb` install on a clean Debian/Ubuntu VM (`apt install ./*.deb`).
 - [ ] Verify `install.sh` on Fedora and/or Arch (package-name coverage).
 - [ ] Add integration tests that feed captured `badblocks`/`f3read` output through

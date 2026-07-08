@@ -9,13 +9,10 @@
 //! require root on modern distros (`kernel.dmesg_restrict=1`, journal ACLs), so
 //! the reads go through the same `pkexec` path as everything else.
 
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::model::Device;
 use crate::ops::OpContext;
-use crate::privileged;
 
 /// Kernel-log substrings that suggest a storage/USB fault.
 const ERROR_KEYWORDS: &[&str] = &[
@@ -70,9 +67,9 @@ pub fn investigate_failure(ctx: &OpContext, device: &Device) {
         "Tip: to inspect the kernel log yourself, run:  sudo {manual}   (or: sudo dmesg | tail -n 50)"
     ));
 
-    let lines = match collect_journal(ctx.cancel_flag(), since.as_deref()) {
+    let lines = match collect_journal(ctx, since.as_deref()) {
         Some(l) => l,
-        None => match collect_dmesg(ctx.cancel_flag()) {
+        None => match collect_dmesg(ctx) {
             Some(l) => {
                 ctx.warn(
                     "journalctl unavailable; using dmesg (results are not time-scoped to this test).",
@@ -164,7 +161,7 @@ fn format_since(start: SystemTime) -> Option<String> {
 
 /// Read kernel messages since `since` via privileged journalctl. Returns `None`
 /// if journalctl could not be run at all.
-fn collect_journal(cancel: &Arc<AtomicBool>, since: Option<&str>) -> Option<Vec<String>> {
+fn collect_journal(ctx: &OpContext, since: Option<&str>) -> Option<Vec<String>> {
     let mut args: Vec<String> = vec![
         "-k".into(),
         "--no-pager".into(),
@@ -177,9 +174,13 @@ fn collect_journal(cancel: &Arc<AtomicBool>, since: Option<&str>) -> Option<Vec<
     }
 
     let mut lines = Vec::new();
-    let res = privileged::run_streaming("journalctl", &args, true, cancel, |line| {
-        lines.push(line.to_string());
-    });
+    let res = ctx.run_command(
+        "kernel log (journalctl -k)",
+        "journalctl",
+        &args,
+        true,
+        |line| lines.push(line.to_string()),
+    );
     match res {
         Ok(r) if r.success() => Some(lines),
         _ => None,
@@ -187,13 +188,13 @@ fn collect_journal(cancel: &Arc<AtomicBool>, since: Option<&str>) -> Option<Vec<
 }
 
 /// Fallback: read the whole kernel ring buffer via privileged dmesg.
-fn collect_dmesg(cancel: &Arc<AtomicBool>) -> Option<Vec<String>> {
+fn collect_dmesg(ctx: &OpContext) -> Option<Vec<String>> {
     let mut lines = Vec::new();
-    let res = privileged::run_streaming(
+    let res = ctx.run_command(
+        "kernel log (dmesg)",
         "dmesg",
         &["--time-format=iso".into()],
         true,
-        cancel,
         |line| lines.push(line.to_string()),
     );
     match res {

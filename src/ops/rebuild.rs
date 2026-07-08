@@ -19,47 +19,8 @@ use std::thread;
 use std::time::Duration;
 
 use crate::model::{Device, FsKind, OpOutcome, RebuildOptions};
-use crate::privileged::{self, RunResult};
 
 use super::OpContext;
-
-/// Log a detailed, actionable report when a privileged tool fails: its exit
-/// status, the tail of its own output, and a hint for common exit codes. This
-/// turns a bare "step failed" into something the user can act on. Returns a
-/// concise one-line reason suitable for the operation summary.
-fn report_tool_failure(
-    ctx: &OpContext,
-    tool: &str,
-    status: &ExitStatus,
-    output: &[String],
-) -> String {
-    ctx.error(format!("{tool} failed ({status})."));
-    let nonempty: Vec<&String> = output.iter().filter(|l| !l.trim().is_empty()).collect();
-    if nonempty.is_empty() {
-        ctx.warn(format!(
-            "{tool} produced no output before failing. The authentication prompt may have been \
-             dismissed, the device may be unplugged or in use, or the tool may have crashed. \
-             Re-run the exact command shown above in a terminal to see its own messages."
-        ));
-    } else {
-        // Show the tool's own words verbatim - this is what actually explains the
-        // failure. Cap at the last 25 lines so a chatty tool can't flood the log.
-        let n = nonempty.len();
-        let shown = n.min(25);
-        if n > shown {
-            ctx.error(format!("Last {shown} of {n} output line(s) from {tool}:"));
-        } else {
-            ctx.error(format!("Output from {tool}:"));
-        }
-        for line in &nonempty[n - shown..] {
-            ctx.error(format!("  {line}"));
-        }
-    }
-    if let Some(hint) = privileged::exit_hint(status) {
-        ctx.warn(format!("Hint: {hint}"));
-    }
-    concise_reason(status, output)
-}
 
 /// Substrings that strongly indicate an error line in a tool's output.
 const ERROR_MARKERS: &[&str] = &[
@@ -381,22 +342,17 @@ fn fsck(ctx: &OpContext, part: &str, fs: FsKind) -> FsckResult {
         FsKind::Exfat => ("fsck.exfat", vec!["-n".into(), part.to_string()]),
         FsKind::Fat32 => ("fsck.vfat", vec!["-n".into(), part.to_string()]),
     };
-    ctx.info(format!(
-        "Running {program} to verify filesystem consistency..."
-    ));
-    ctx.command(program, &args, true);
-    let res = privileged::run_streaming(program, &args, true, ctx.cancel_flag(), |line| {
-        ctx.info(line.to_string())
-    });
+    let res = ctx.run_command(
+        &format!("filesystem check ({program})"),
+        program,
+        &args,
+        true,
+        |_| {},
+    );
     match res {
         Ok(r) if r.cancelled => FsckResult::Cancelled,
         Ok(r) if r.success() => FsckResult::Clean,
-        Ok(r) => {
-            // fsck exit codes are a bitmask; any non-zero here (with -n) means
-            // uncorrected errors were found.
-            ctx.warn(format!("{program} exited with {}", r.status));
-            FsckResult::Errors
-        }
+        Ok(_) => FsckResult::Errors,
         Err(e) => FsckResult::Skipped(format!("could not run {program}: {e}")),
     }
 }
@@ -469,27 +425,22 @@ fn ensure_unmounted(ctx: &OpContext, device_path: &str, before_step: &str) -> bo
 /// succeeded (or the node was already unmounted); the caller re-queries mounts
 /// to confirm.
 fn unmount_one(ctx: &OpContext, path: &str) -> bool {
-    ctx.info(format!("Unmounting {path}..."));
     let umount_args = [path.to_string()];
-    ctx.command("umount", &umount_args, true);
     let mut umount_output: Vec<String> = Vec::new();
-    let res = privileged::run_streaming("umount", &umount_args, true, ctx.cancel_flag(), |line| {
+    let res = ctx.run_command("unmount", "umount", &umount_args, true, |line| {
         umount_output.push(line.to_string());
-        ctx.info(line.to_string());
     });
     match res {
         Ok(r) if r.success() => return true,
         Ok(r) if r.cancelled => return false,
-        Ok(r) => {
-            // "not mounted" is fine - treat as success for our purposes.
+        Ok(_) => {
             let joined = umount_output.join("\n").to_lowercase();
             if joined.contains("not mounted") || joined.contains("no mount") {
                 ctx.info(format!("{path} was already unmounted."));
                 return true;
             }
             ctx.warn(format!(
-                "umount of {path} failed ({}); retrying with udisksctl.",
-                r.status
+                "umount of {path} did not succeed; retrying with udisksctl."
             ));
         }
         Err(e) => {
@@ -499,31 +450,26 @@ fn unmount_one(ctx: &OpContext, path: &str) -> bool {
         }
     }
     let unmount_args = ["unmount".to_string(), "-b".to_string(), path.to_string()];
-    ctx.command("udisksctl", &unmount_args, false);
     let mut udisks_output: Vec<String> = Vec::new();
-    let res2 = privileged::run_streaming(
+    let res2 = ctx.run_command(
+        "unmount (udisksctl)",
         "udisksctl",
         &unmount_args,
         false,
-        ctx.cancel_flag(),
         |line| {
             udisks_output.push(line.to_string());
-            ctx.info(line.to_string());
         },
     );
     match res2 {
         Ok(r) if r.success() => true,
         Ok(r) if r.cancelled => false,
-        Ok(r) => {
+        Ok(_) => {
             let joined = udisks_output.join("\n").to_lowercase();
             if joined.contains("not mounted") || joined.contains("isn't mounted") {
                 ctx.info(format!("{path} was already unmounted (udisks)."));
                 return true;
             }
-            report_tool_failure(ctx, "udisksctl unmount", &r.status, &udisks_output);
-            // Soft-fail: ensure_unmounted re-queries and decides. A race where
-            // the desktop unmounted between our attempt and the next query is
-            // fine; a still-mounted node will be caught on the next attempt.
+            // Soft-fail: ensure_unmounted re-queries and decides.
             true
         }
         Err(e) => {
@@ -570,12 +516,15 @@ fn f3probe(ctx: &OpContext, device: &Device) -> ProbeResult {
         "--time-ops".into(),
         device.path.clone(),
     ];
-    ctx.command("f3probe", &f3probe_args, true);
     let mut fake = false;
     let mut real = false;
     let mut output: Vec<String> = Vec::new();
-    let res =
-        privileged::run_streaming("f3probe", &f3probe_args, true, ctx.cancel_flag(), |line| {
+    let res = ctx.run_command(
+        "counterfeit-capacity probe (f3probe)",
+        "f3probe",
+        &f3probe_args,
+        true,
+        |line| {
             let low = line.to_lowercase();
             if low.contains("counterfeit") || low.contains("bad news") {
                 fake = true;
@@ -584,8 +533,8 @@ fn f3probe(ctx: &OpContext, device: &Device) -> ProbeResult {
                 real = true;
             }
             output.push(line.to_string());
-            ctx.info(line.to_string());
-        });
+        },
+    );
     match res {
         Ok(r) if r.cancelled => ProbeResult::Cancelled,
         Ok(r) if r.success() => {
@@ -600,16 +549,11 @@ fn f3probe(ctx: &OpContext, device: &Device) -> ProbeResult {
             }
         }
         Ok(r) => {
-            report_tool_failure(ctx, "f3probe", &r.status, &output);
+            // run_command already logged exit code + output; add the verdict.
             let reason = report_probe_failure(ctx, &device.path, &r.status, &output);
             ProbeResult::Failed(reason)
         }
-        Err(e) => {
-            ctx.error(format!(
-                "Could not launch f3probe: {e}. Is the `f3` package installed and on PATH?"
-            ));
-            ProbeResult::Failed(format!("could not launch f3probe ({e})"))
-        }
+        Err(e) => ProbeResult::Failed(format!("could not launch f3probe ({e})")),
     }
 }
 
@@ -796,7 +740,6 @@ fn surface_test(ctx: &OpContext, device: &Device, full_patterns: bool) -> Surfac
             "1 random pass"
         }
     ));
-    ctx.command("badblocks", &args, true);
 
     let mut bad_count: Option<u64> = None;
     let mut error_breakdown: Option<String> = None;
@@ -804,31 +747,36 @@ fn surface_test(ctx: &OpContext, device: &Device, full_patterns: bool) -> Surfac
     let mut output: Vec<String> = Vec::new();
     let mut progress = crate::ops::badblocks::ProgressTracker::new(SURFACE_BLOCK_SIZE);
 
-    let res = privileged::run_streaming("badblocks", &args, true, ctx.cancel_flag(), |line| {
-        if let Some((fraction, detail, rate)) = progress.observe(line) {
-            // Map surface-test progress into the 0.15..0.55 band. The destructive
-            // test both writes and reads every block, so label the rate as R/W.
-            let rate_label = if rate.is_empty() {
-                String::new()
-            } else {
-                format!("R/W {rate}")
-            };
-            ctx.progress_rate(0.15 + fraction * 0.40, "Surface test", detail, rate_label);
-        }
-        if let Some(n) = crate::ops::badblocks::parse_bad_count(line) {
-            bad_count = Some(n);
-            if let Some(errs) = crate::ops::badblocks::parse_error_breakdown(line) {
-                error_breakdown = Some(errs);
+    let res = ctx.run_command(
+        "surface test (badblocks -w)",
+        "badblocks",
+        &args,
+        true,
+        |line| {
+            if let Some((fraction, detail, rate)) = progress.observe(line) {
+                // Map surface-test progress into the 0.15..0.55 band. The destructive
+                // test both writes and reads every block, so label the rate as R/W.
+                let rate_label = if rate.is_empty() {
+                    String::new()
+                } else {
+                    format!("R/W {rate}")
+                };
+                ctx.progress_rate(0.15 + fraction * 0.40, "Surface test", detail, rate_label);
             }
-        } else if crate::ops::badblocks::is_lba_line(line) {
-            // badblocks prints each bad block as a bare number on its own line.
-            bad_blocks.push(line.trim().to_string());
-        }
-        if !crate::ops::badblocks::is_progress_line(line) {
-            output.push(line.to_string());
-            ctx.info(line.to_string());
-        }
-    });
+            if let Some(n) = crate::ops::badblocks::parse_bad_count(line) {
+                bad_count = Some(n);
+                if let Some(errs) = crate::ops::badblocks::parse_error_breakdown(line) {
+                    error_breakdown = Some(errs);
+                }
+            } else if crate::ops::badblocks::is_lba_line(line) {
+                // badblocks prints each bad block as a bare number on its own line.
+                bad_blocks.push(line.trim().to_string());
+            }
+            if !crate::ops::badblocks::is_progress_line(line) {
+                output.push(line.to_string());
+            }
+        },
+    );
 
     match res {
         Ok(r) if r.cancelled => SurfaceResult::Cancelled,
@@ -845,12 +793,10 @@ fn surface_test(ctx: &OpContext, device: &Device, full_patterns: bool) -> Surfac
             }
         }
         Ok(r) => {
-            // badblocks exited non-zero: explain with its exit status, its own
-            // output, a concise reason, and targeted next steps.
-            let reason = report_tool_failure(ctx, "badblocks", &r.status, &output);
+            // run_command already logged exit code + output; add guidance + reason.
+            let reason = concise_reason(&r.status, &output);
             report_surface_failure_guidance(ctx, device, &output);
             if !bad_blocks.is_empty() {
-                // It printed some bad blocks before giving up - surface them too.
                 report_bad_blocks(
                     ctx,
                     bad_blocks.len() as u64,
@@ -860,12 +806,7 @@ fn surface_test(ctx: &OpContext, device: &Device, full_patterns: bool) -> Surfac
             }
             SurfaceResult::Failed(reason)
         }
-        Err(e) => {
-            ctx.error(format!(
-                "Could not launch badblocks: {e}. Is the `e2fsprogs` package installed and on PATH?"
-            ));
-            SurfaceResult::Failed(format!("could not launch badblocks ({e})"))
-        }
+        Err(e) => SurfaceResult::Failed(format!("could not launch badblocks ({e})")),
     }
 }
 
@@ -1032,24 +973,17 @@ fn report_bad_blocks(
 }
 
 fn step(ctx: &OpContext, program: &str, args: &[String], phase: &str) -> bool {
-    ctx.command(program, args, true);
     let mut output: Vec<String> = Vec::new();
-    let res = privileged::run_streaming(program, args, true, ctx.cancel_flag(), |line| {
+    let res = ctx.run_command(phase, program, args, true, |line| {
         output.push(line.to_string());
-        ctx.info(line.to_string());
     });
     match res {
-        Ok(RunResult {
-            cancelled: true, ..
-        }) => {
+        Ok(r) if r.cancelled => {
             ctx.warn(format!("{phase} cancelled."));
             false
         }
         Ok(r) if r.status.success() => true,
-        Ok(r) => {
-            report_tool_failure(ctx, program, &r.status, &output);
-            false
-        }
+        Ok(_) => false, // run_command already logged exit + output
         Err(e) => {
             ctx.error(format!("{phase} error: {e}"));
             false
@@ -1065,6 +999,7 @@ enum VerifyResult {
 }
 
 fn verify_filesystem(ctx: &OpContext, part: &str, cancel: &Arc<AtomicBool>) -> VerifyResult {
+    let _ = cancel; // cancellation is polled inside run_command via ctx.cancel_flag()
     ctx.info(format!("Mounting {part} for verification..."));
     // The desktop's udisks often auto-mounts a freshly formatted filesystem, in
     // which case `udisksctl mount` returns non-zero ("already mounted"). That is
@@ -1073,16 +1008,20 @@ fn verify_filesystem(ctx: &OpContext, part: &str, cancel: &Arc<AtomicBool>) -> V
     let mut mountpoint: Option<String> = None;
     let mut mount_output: Vec<String> = Vec::new();
     let mount_args = ["mount".to_string(), "-b".to_string(), part.to_string()];
-    ctx.command("udisksctl", &mount_args, false);
-    let res = privileged::run_streaming("udisksctl", &mount_args, false, cancel, |line| {
-        if mountpoint.is_none() {
-            if let Some(mp) = super::mount::parse_mountpoint(line) {
-                mountpoint = Some(mp);
+    let res = ctx.run_command(
+        "mount for verification (udisksctl)",
+        "udisksctl",
+        &mount_args,
+        false,
+        |line| {
+            if mountpoint.is_none() {
+                if let Some(mp) = super::mount::parse_mountpoint(line) {
+                    mountpoint = Some(mp);
+                }
             }
-        }
-        mount_output.push(line.to_string());
-        ctx.info(line.to_string());
-    });
+            mount_output.push(line.to_string());
+        },
+    );
     if matches!(res, Ok(ref r) if r.cancelled) {
         return VerifyResult::Cancelled;
     }
@@ -1100,17 +1039,20 @@ fn verify_filesystem(ctx: &OpContext, part: &str, cancel: &Arc<AtomicBool>) -> V
 
     // f3write fills the filesystem with test files.
     ctx.progress(0.85, "f3write");
-    ctx.info("Running f3write (filling drive with verifiable data)...");
     let f3write_args = [format!("{}/", mountpoint)];
-    ctx.command("f3write", &f3write_args, false);
     let mut w_output: Vec<String> = Vec::new();
-    let wres = privileged::run_streaming("f3write", &f3write_args, false, cancel, |line| {
-        w_output.push(line.to_string());
-        if let Some(r) = super::rate::parse_rate(line) {
-            ctx.progress_rate(0.85, "f3write", "Writing test data", format!("Write {r}"));
-        }
-        ctx.info(line.to_string());
-    });
+    let wres = ctx.run_command(
+        "end-to-end write verify (f3write)",
+        "f3write",
+        &f3write_args,
+        false,
+        |line| {
+            w_output.push(line.to_string());
+            if let Some(r) = super::rate::parse_rate(line) {
+                ctx.progress_rate(0.85, "f3write", "Writing test data", format!("Write {r}"));
+            }
+        },
+    );
     if matches!(wres, Ok(ref r) if r.cancelled) {
         let _ = super::mount::unmount(ctx, part);
         return VerifyResult::Cancelled;
@@ -1126,23 +1068,25 @@ fn verify_filesystem(ctx: &OpContext, part: &str, cancel: &Arc<AtomicBool>) -> V
 
     // f3read verifies them.
     ctx.progress(0.92, "f3read");
-    ctx.info("Running f3read (verifying data integrity)...");
     let f3read_args = [format!("{}/", mountpoint)];
-    ctx.command("f3read", &f3read_args, false);
     let mut corrupted = false;
     let mut r_output: Vec<String> = Vec::new();
-    let rres = privileged::run_streaming("f3read", &f3read_args, false, cancel, |line| {
-        r_output.push(line.to_string());
-        if let Some(r) = super::rate::parse_rate(line) {
-            ctx.progress_rate(0.92, "f3read", "Verifying test data", format!("Read {r}"));
-        }
-        if line_reports_loss(line) {
-            corrupted = true;
-            ctx.warn(line.to_string());
-        } else {
-            ctx.info(line.to_string());
-        }
-    });
+    let rres = ctx.run_command(
+        "end-to-end read verify (f3read)",
+        "f3read",
+        &f3read_args,
+        false,
+        |line| {
+            r_output.push(line.to_string());
+            if let Some(r) = super::rate::parse_rate(line) {
+                ctx.progress_rate(0.92, "f3read", "Verifying test data", format!("Read {r}"));
+            }
+            if line_reports_loss(line) {
+                corrupted = true;
+                ctx.warn(format!("  ! {line}"));
+            }
+        },
+    );
     if matches!(rres, Ok(ref r) if r.cancelled) {
         cleanup_test_files(ctx, &mountpoint);
         let _ = super::mount::unmount(ctx, part);

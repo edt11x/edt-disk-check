@@ -203,26 +203,33 @@ On any failure that is **not** a user cancellation, the worker calls
 - If no keyword matches, still show the most recent device lines (or the log
   tail) as context.
 
-**Reproducibility:** every operation step logs its exact command line before it
-runs (`OpContext::command`, with the `pkexec` prefix for elevated steps), so any
-failing step can be copied and re-run in a terminal, e.g.
-`$ pkexec badblocks -wsv -b 4096 -t random /dev/sdX`.
+**Reproducibility / mandatory command trail:** every external tool is invoked
+only through `OpContext::run_command(step, program, args, privileged, on_line)`.
+That helper **always** writes to the Log, for both success and failure:
+
+1. `--- Step: <name> ---`
+2. `$ [pkexec] <exact command line>` (copy-pasteable)
+3. Non-progress tool output lines as `  | <line>`
+4. `← <program>: OK (exit 0)` or `← <program>: FAILED (exit N)` (or launch error);
+   on failure, also any `pkexec` hint (126 / 127)
+
+Example: `$ pkexec badblocks -wsv -b 4096 -t random /dev/sdX`.
 
 **Log must never be empty on failure:** `fail()` always writes `FAILED: <summary>`
 into the Log (not only into the progress/status caption). When `Finished` is
 drained, the UI also mirrors `Result: <summary>` into the Log. Warn-level and
-"System disk…" block-reason text use a darker orange (`#ef6c00`). Log `ListView`
-items set an explicit width so wrapped lines get a non-zero height.
+"System disk…" block-reason text use a darker orange (`#ef6c00`).
 
-Additionally, when a privileged tool step itself fails, log its exit status, its
-own output (up to the last ~25 non-empty lines, verbatim), and a hint for common
-`pkexec` codes (126 = authentication dismissed/denied, 127 = tool not found), and
-fold a concise one-line reason into the operation summary so it is visible
-without opening the log. The reason is chosen as (1) a line matching an error
-marker, else (2) the tool's **last non-empty line** (a failing CLI's final line
-is almost always its error message - this is what prevents bare "exit code N"
-summaries), else (3) the mapped exit code. If a tool prints nothing at all, the
-log says so and points at the reproducible command above.
+**Log UI:** a single monospace `ScrollView` bound to `log-text` (accumulated
+plain text with `INFO`/`WARN`/`ERR`/`OK` prefixes). A `ListView` of wrapped
+items previously collapsed to zero height and looked empty even when entries
+were pushed; the scrollable text buffer does not.
+
+Additionally, when a privileged tool step itself fails, a concise one-line
+reason is folded into the operation summary. The reason is chosen as (1) a line
+matching an error marker, else (2) the tool's **last non-empty line**, else
+(3) the mapped exit code. If a tool prints nothing at all, the log says so and
+points at the reproducible `$` command above.
 
 ### 4.5 Progress, logging, cancellation
 - One operation at a time. Long work runs on a worker thread; the UI polls an
@@ -261,7 +268,8 @@ Single window (`AppWindow`, defined in `ui/app.slint`).
     `running-op` property (0 none, 1 scan, 2 rebuild).
   - "Operation" group: current phase/summary text + "Cancel" button (enabled
     while busy).
-- **Log:** monospace, color-coded by level.
+- **Log:** scrollable monospace history (`log-text`) of every step, command,
+  tool output, and return code for the current/last operation.
 - **Confirmation overlay (3 steps):** step 1 data-loss acknowledgement
   (`ack-data`), step 2 device acknowledgement (`ack-device`), step 3 final
   confirm → fires `rebuild(index, fat32, label, surface, full_patterns)`. A
@@ -271,7 +279,7 @@ Callbacks (Rust ↔ Slint): `refresh()`, `scan(int index)`,
 `rebuild(int index, bool fat32, string label, bool surface, bool full_patterns)`,
 `cancel-op()`. Key properties: `busy`, `running-op`, `progress`, `phase`,
 `progress-caption`, `rate`, `status-summary`, `selected-index`, `devices`,
-`log-entries`, `fs-index`, `rebuild-label`, `surface-test`, `surface-full`,
+`log-text`, `fs-index`, `rebuild-label`, `surface-test`, `surface-full`,
 `confirm-visible`, `confirm-step`, `ack-data`, `ack-device`.
 
 ---
@@ -302,8 +310,9 @@ logic is unit-testable without a UI.
 `ops/mount.rs` (udisks mount/unmount) · `ops/rate.rs` (throughput metering,
 formatting, and f3 rate parsing) · `ops/fileread.rs` (scan pass 2) ·
 `ops/scan.rs` (two-pass scan) · `ops/rebuild.rs` (destructive pipeline + fsck +
-f3probe/surface-test failure verdicts + bad-block listing). Every step logs its
-exact command via `OpContext::command`. UI in `ui/app.slint`.
+f3probe/surface-test failure verdicts + bad-block listing). Every external tool
+runs through `OpContext::run_command` (step + `$` command + output + return
+code). UI in `ui/app.slint` (Log is a scrollable `log-text` pane).
 
 ---
 

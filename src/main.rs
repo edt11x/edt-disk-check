@@ -12,9 +12,9 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use slint::{Model, ModelRc, SharedString, TimerMode, VecModel};
+use slint::{ModelRc, SharedString, TimerMode, VecModel};
 
-use model::{Device, FsKind, OpKind, RebuildOptions, Update};
+use model::{Device, FsKind, LogLevel, OpKind, RebuildOptions, Update};
 
 slint::include_modules!();
 
@@ -23,6 +23,8 @@ struct AppState {
     devices: Vec<Device>,
     running: Option<worker::RunningOp>,
     rx: Option<Receiver<Update>>,
+    /// Accumulated Log panel text for the current (or last) operation.
+    log_text: String,
 }
 
 impl AppState {
@@ -31,6 +33,7 @@ impl AppState {
             devices: Vec::new(),
             running: None,
             rx: None,
+            log_text: String::new(),
         }
     }
 }
@@ -39,8 +42,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     let state = Rc::new(RefCell::new(AppState::new()));
 
-    let log_model: Rc<VecModel<LogEntry>> = Rc::new(VecModel::default());
-    ui.set_log_entries(ModelRc::from(log_model.clone()));
+    ui.set_log_text("".into());
 
     // Initial enumeration.
     refresh_devices(&ui, &state);
@@ -60,10 +62,9 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ui_weak = ui.as_weak();
         let state = state.clone();
-        let log_model = log_model.clone();
         ui.on_scan(move |index| {
             let Some(ui) = ui_weak.upgrade() else { return };
-            start_operation(&ui, &state, &log_model, index, OpKind::Scan);
+            start_operation(&ui, &state, index, OpKind::Scan);
         });
     }
 
@@ -71,7 +72,6 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ui_weak = ui.as_weak();
         let state = state.clone();
-        let log_model = log_model.clone();
         ui.on_rebuild(move |index, fat32, label, surface, full_patterns| {
             let Some(ui) = ui_weak.upgrade() else { return };
             let opts = RebuildOptions {
@@ -80,7 +80,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 surface_test: surface,
                 surface_full_patterns: full_patterns,
             };
-            start_operation(&ui, &state, &log_model, index, OpKind::Rebuild(opts));
+            start_operation(&ui, &state, index, OpKind::Rebuild(opts));
         });
     }
 
@@ -99,10 +99,9 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ui_weak = ui.as_weak();
         let state = state.clone();
-        let log_model = log_model.clone();
         timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            drain_updates(&ui, &state, &log_model);
+            drain_updates(&ui, &state);
         });
     }
 
@@ -114,17 +113,12 @@ fn refresh_devices(ui: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let devices = match lsblk::enumerate() {
         Ok(d) => d,
         Err(e) => {
-            let entry = LogEntry {
-                text: format!("Failed to enumerate disks: {e}").into(),
-                level: 2,
-            };
-            if let Some(model) = ui
-                .get_log_entries()
-                .as_any()
-                .downcast_ref::<VecModel<LogEntry>>()
-            {
-                model.push(entry);
-            }
+            append_log(
+                ui,
+                state,
+                LogLevel::Error,
+                format!("Failed to enumerate disks: {e}"),
+            );
             Vec::new()
         }
     };
@@ -152,13 +146,7 @@ fn to_row(d: &Device) -> DeviceRow {
 }
 
 /// Kick off an operation on the worker thread and mark the UI busy.
-fn start_operation(
-    ui: &AppWindow,
-    state: &Rc<RefCell<AppState>>,
-    log_model: &Rc<VecModel<LogEntry>>,
-    index: i32,
-    op: OpKind,
-) {
+fn start_operation(ui: &AppWindow, state: &Rc<RefCell<AppState>>, index: i32, op: OpKind) {
     let device = {
         let st = state.borrow();
         if index < 0 || index as usize >= st.devices.len() {
@@ -187,7 +175,11 @@ fn start_operation(
         OpKind::Rebuild(_) => 2,
     };
 
-    log_model.set_vec(Vec::new());
+    {
+        let mut st = state.borrow_mut();
+        st.log_text.clear();
+    }
+    ui.set_log_text("".into());
     ui.set_busy(true);
     ui.set_running_op(running_op);
     ui.set_progress(0.0);
@@ -205,30 +197,52 @@ fn start_operation(
 }
 
 /// Drain any pending updates from the worker and reflect them in the UI.
-fn drain_updates(
-    ui: &AppWindow,
-    state: &Rc<RefCell<AppState>>,
-    log_model: &Rc<VecModel<LogEntry>>,
-) {
+fn drain_updates(ui: &AppWindow, state: &Rc<RefCell<AppState>>) {
     // Collect updates without holding the borrow across UI mutations.
-    let mut finished: Option<String> = None;
+    let mut batch: Vec<Update> = Vec::new();
+    let mut finished = false;
     {
         let st = state.borrow();
         let Some(rx) = st.rx.as_ref() else { return };
         loop {
             match rx.try_recv() {
-                Ok(Update::Log(line)) => {
-                    log_model.push(LogEntry {
-                        text: SharedString::from(line.text),
-                        level: level_to_int(line.level),
-                    });
+                Ok(Update::Finished(outcome)) => {
+                    batch.push(Update::Finished(outcome));
+                    finished = true;
+                    break;
                 }
-                Ok(Update::Progress {
+                Ok(u) => batch.push(u),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    batch.push(Update::Finished(model::OpOutcome {
+                        success: false,
+                        summary: "Operation ended unexpectedly.".to_string(),
+                    }));
+                    finished = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if batch.is_empty() {
+        return;
+    }
+
+    let mut summary: Option<String> = None;
+    {
+        let mut st = state.borrow_mut();
+        for update in batch {
+            match update {
+                Update::Log(line) => {
+                    append_log_line(&mut st.log_text, line.level, &line.text);
+                }
+                Update::Progress {
                     fraction,
                     phase,
                     detail,
                     rate,
-                }) => {
+                } => {
                     ui.set_progress(fraction);
                     ui.set_phase(phase.clone().into());
                     let caption = if detail.is_empty() {
@@ -237,57 +251,66 @@ fn drain_updates(
                         format!("{phase} - {detail}")
                     };
                     ui.set_progress_caption(caption.into());
-                    // Only overwrite the rate when this update carries one, so a
-                    // detail-only progress tick doesn't blank a live rate.
                     if !rate.is_empty() {
                         ui.set_rate(rate.into());
                     }
                 }
-                Ok(Update::Finished(outcome)) => {
-                    // Always mirror the final summary into the Log so a failure
-                    // that somehow skipped ctx.error/warn still leaves a visible
-                    // trail (the progress caption alone is easy to miss).
+                Update::Finished(outcome) => {
                     let level = if outcome.success {
-                        model::LogLevel::Success
+                        LogLevel::Success
                     } else {
-                        model::LogLevel::Error
+                        LogLevel::Error
                     };
-                    log_model.push(LogEntry {
-                        text: SharedString::from(format!("Result: {}", outcome.summary)),
-                        level: level_to_int(level),
-                    });
-                    finished = Some(outcome.summary);
-                    break;
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    finished = Some("Operation ended unexpectedly.".to_string());
-                    break;
+                    append_log_line(
+                        &mut st.log_text,
+                        level,
+                        &format!("Result: {}", outcome.summary),
+                    );
+                    summary = Some(outcome.summary);
                 }
             }
         }
+        ui.set_log_text(SharedString::from(st.log_text.clone()));
     }
 
-    if let Some(summary) = finished {
-        ui.set_busy(false);
-        ui.set_running_op(0);
-        ui.set_status_summary(summary.into());
-        ui.set_rate("".into());
-        {
-            let mut st = state.borrow_mut();
-            st.running = None;
-            st.rx = None;
+    if finished {
+        if let Some(summary) = summary {
+            ui.set_busy(false);
+            ui.set_running_op(0);
+            ui.set_status_summary(summary.into());
+            ui.set_rate("".into());
+            {
+                let mut st = state.borrow_mut();
+                st.running = None;
+                st.rx = None;
+            }
+            // Reflect any changes (new filesystem, unmounts) in the device list.
+            refresh_devices(ui, state);
         }
-        // Reflect any changes (new filesystem, unmounts) in the device list.
-        refresh_devices(ui, state);
     }
 }
 
-fn level_to_int(level: model::LogLevel) -> i32 {
-    match level {
-        model::LogLevel::Info => 0,
-        model::LogLevel::Warn => 1,
-        model::LogLevel::Error => 2,
-        model::LogLevel::Success => 3,
+fn append_log(
+    ui: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    level: LogLevel,
+    text: impl AsRef<str>,
+) {
+    let mut st = state.borrow_mut();
+    append_log_line(&mut st.log_text, level, text.as_ref());
+    ui.set_log_text(SharedString::from(st.log_text.clone()));
+}
+
+fn append_log_line(buf: &mut String, level: LogLevel, text: &str) {
+    let prefix = match level {
+        LogLevel::Info => "     ",
+        LogLevel::Warn => "WARN ",
+        LogLevel::Error => "ERR  ",
+        LogLevel::Success => "OK   ",
+    };
+    if !buf.is_empty() {
+        buf.push('\n');
     }
+    buf.push_str(prefix);
+    buf.push_str(text);
 }

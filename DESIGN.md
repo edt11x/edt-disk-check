@@ -74,24 +74,18 @@ main.rs  --- spawns --->  worker thread (worker.rs)
   and fsck. A one-shot unmount from the device-list snapshot is not enough -
   desktops remount USB sticks between steps, which is what produced
   "Surface test failed: /dev/sdX is mounted".
-- **Failures are self-explanatory:** every step logs its exact command first
-  (`OpContext::command`, `pkexec`-prefixed when elevated) so a failing step can
-  be re-run verbatim in a terminal. `fail()` always writes `FAILED: <summary>`
-  into the Log (the progress caption alone is not enough); `Finished` also
-  mirrors `Result: <summary>` into the Log. A shared `report_tool_failure` then
-  logs the failing tool's exit status, its own output (up to ~25 verbatim lines),
-  and a hint from `privileged::exit_hint` for common `pkexec` codes (126 =
-  dismissed/denied, 127 = not found), and returns a `concise_reason` that the
-  caller folds into the operation summary (e.g. `f3probe failed: <reason>`).
-  `concise_reason` prefers an error-marker line, then falls back to the tool's
-  **last non-empty line** (a CLI's final line is almost always the real error -
-  this is what killed the vague "exit code N" summaries), then the exit code.
-  The surface test additionally lists each bad block as a byte offset + 512-byte
-  sector range with the read/write/comparison breakdown, and classifies a
-  badblocks *run* failure (in-use/mounted/busy → lists mounts + `umount` command,
-  permission, bad parameter). `f3probe` also runs pre-flight checks (device node
-  still present; not write-protected via `lsblk -ndo RO`) so the common
-  immediate-failure causes are named before the tool even launches.
+- **Failures are self-explanatory:** every external tool runs only through
+  `OpContext::run_command`, which always logs step name, exact `$` command,
+  tool output, and return code (OK or FAILED) into a scrollable `log-text`
+  pane (a `ListView` of wrapped items previously collapsed and looked empty).
+  `fail()` also writes `FAILED: <summary>`; `Finished` mirrors `Result:`.
+  `concise_reason` prefers an error-marker line, then the tool's last non-empty
+  line, then the exit code. The surface test lists each bad block as a byte
+  offset + 512-byte sector range with the read/write/comparison breakdown, and
+  classifies a badblocks *run* failure (in-use/mounted/busy → lists mounts +
+  `umount` command, permission, bad parameter). `f3probe` also runs pre-flight
+  checks (device node still present; not write-protected via `lsblk -ndo RO`)
+  so the common immediate-failure causes are named before the tool even launches.
   A non-zero `f3probe` exit is additionally classified from its output
   (`classify_probe_failure`) into a plain-language verdict - Damaged, MediaError,
   Erratic, NoOutput, or Other - so the user is told whether to retry, recover

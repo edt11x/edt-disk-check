@@ -32,30 +32,13 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
 - Live unmount-before-write: `ensure_unmounted` re-queries `lsblk` and unmounts
   (up to 3 rounds) before every destructive write step (f3probe, surface test,
   wipefs, parted, mkfs, fsck), because desktops remount USB sticks between steps.
-- Actionable failure reporting: every step logs its exact command first
-  (`OpContext::command`, pkexec-prefixed when elevated) so a failing step can be
-  re-run manually. `fail()` always writes `FAILED: …` into the Log (not only the
-  progress caption); `Finished` also mirrors `Result: …` into the Log. Privileged
-  tool failures (f3probe, badblocks, wipefs, parted, mkfs, f3write/f3read,
-  udisksctl, fsck) log exit status + the tool's own output (up to ~25 verbatim
-  lines) + a hint for common pkexec exit codes (126 dismissed/denied, 127 not
-  found), and a concise reason is carried into the operation summary. The concise
-  reason prefers an error-marker line, then the tool's last non-empty line (a
-  CLI's final line is almost always its real error), then the exit code - so
-  vague "exit code N" summaries are gone. The surface test lists each bad block
-  as a byte offset + 512-byte sector range with the read/write/comparison
-  breakdown, and classifies a badblocks run failure (in-use/mounted/busy → lists
-  current mounts + `umount` command, permission, bad parameter). f3probe has
-  pre-flight checks (device node still present; not write-protected via
-  `lsblk -ndo RO`) that name the common immediate-failure causes precisely. A
-  non-zero f3probe exit is further classified from its output into a
-  plain-language verdict (Damaged / MediaError / Erratic / NoOutput / Other)
-  telling the user whether to retry, recover data, or replace the drive, always
-  followed by a "What you can do next" block. The kernel-log diagnostics always
-  print the manual `journalctl`/`dmesg` command and, when no fault keywords
-  match, fall back to recent device/tail context.
-- Warn/block-reason UI text darkened to `#ef6c00`; Log ListView items get an
-  explicit width so wrapped lines are not zero-height.
+- Centralized command trail: `OpContext::run_command` is the only way ops invoke
+  external tools; it always logs step name, `$` command, output, and return code
+  into a scrollable `log-text` pane (replaced a fragile ListView that looked
+  empty). `fail()` / `Finished` also write `FAILED:` / `Result:` into the Log.
+  Surface-test and f3probe failures still get targeted verdicts and next steps;
+  kernel-log diagnostics print the manual `journalctl`/`dmesg` command.
+- Warn/block-reason UI text darkened to `#ef6c00`.
 - Shared udisks mount/unmount helper (`ops/mount.rs`), reused by scan + rebuild.
 - Single self-contained release binary (LTO + strip).
 - Installers: `packaging/build-deb.sh`, `install.sh`, `packaging/make-dist.sh`.
