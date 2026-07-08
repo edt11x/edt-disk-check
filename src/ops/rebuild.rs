@@ -580,9 +580,7 @@ fn report_probe_failure(
         "  - To check whether your files are still readable (and to copy them off), run the \
          read-only Scan - it never writes to the drive.",
     );
-    ctx.info(
-        "  - The kernel-log investigation below may pinpoint the underlying hardware error.",
-    );
+    ctx.info("  - The kernel-log investigation below may pinpoint the underlying hardware error.");
 
     concise
 }

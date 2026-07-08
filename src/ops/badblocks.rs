@@ -43,7 +43,10 @@ impl ProgressTracker {
             Some(total) => {
                 let done = ((pct as f64 / 100.0) * total as f64) as u64;
                 let bytes = done.saturating_mul(self.block_size);
-                self.meter.sample(bytes).map(format_rate).unwrap_or_default()
+                self.meter
+                    .sample(bytes)
+                    .map(format_rate)
+                    .unwrap_or_default()
             }
             None => String::new(),
         };
