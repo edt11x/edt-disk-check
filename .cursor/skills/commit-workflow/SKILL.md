@@ -23,9 +23,10 @@ Progress:
 - [ ] 4. Memory/plan files
 - [ ] 5. SPEC.md
 - [ ] 6. README
-- [ ] 7. Stage
-- [ ] 8. Commit
-- [ ] 9. Push
+- [ ] 7. Format
+- [ ] 8. Stage
+- [ ] 9. Commit
+- [ ] 10. Push
 ```
 
 ## 1. Review state
@@ -55,11 +56,17 @@ Progress:
 - Update `README.md` for any new features, setup steps, usage, dependencies, or
   structure changes.
 
-## 7. Stage
+## 7. Format
+- Run `cargo fmt` to normalize formatting before staging, so the committed code
+  is already rustfmt-clean and the build-and-install workflow's `cargo fmt
+  --check` gate passes without a follow-up fixup commit.
+- Confirm it is clean with `cargo fmt --check` (should report no diffs).
+
+## 8. Stage
 - `git add` the source, configs, docs, scripts, packaging, and `.cursor/`
   workflow files. Never stage `target/`, `dist/`, secrets, or `.env`.
 
-## 8. Commit
+## 9. Commit
 - Use Conventional Commits: an imperative subject `<type>[scope]: summary`
   (<=72 chars), a blank line, then a body explaining what and why. Types:
   feat, fix, chore, docs, refactor, test, build.
@@ -74,7 +81,7 @@ Ship a prebuilt binary via an apt-resolvable .deb and a distro-agnostic
 install.sh; both pull in the native tool dependencies.
 ```
 
-## 9. Push
+## 10. Push
 - Push to the current upstream branch: `git push`. If no upstream is set,
   `git push --set-upstream origin <current-branch>`.
 - Do not force-push. Report the resulting commit hash and remote branch.

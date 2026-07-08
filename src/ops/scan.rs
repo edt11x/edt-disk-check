@@ -160,6 +160,7 @@ fn block_scan_pass(ctx: &OpContext, device: &Device) -> Pass1 {
         "4096".to_string(),
         device.path.clone(),
     ];
+    ctx.command("badblocks", &args, true);
 
     let mut bad_blocks: Vec<String> = Vec::new();
     let mut reported_count: Option<u64> = None;

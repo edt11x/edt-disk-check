@@ -22,6 +22,12 @@ Ordered roughly by value. See `PLAN.md` for context.
       match reality.
 - [ ] Verify the read-only file pass mounts `ro`, streams filenames, and unmounts
       cleanly; confirm the rebuild's final `fsck` reports clean on a fresh fs.
+- [ ] On a drive with real bad sectors, confirm the surface test lists each bad
+      block's byte offset + sector range and the read/write/comparison breakdown,
+      and that an "in use"/permission/bad-param badblocks failure yields the
+      targeted guidance.
+- [ ] Confirm every step's exact command is logged before it runs (pkexec-prefixed
+      where elevated) and can be copy-pasted to reproduce a failure manually.
 - [ ] Verify `.deb` install on a clean Debian/Ubuntu VM (`apt install ./*.deb`).
 - [ ] Verify `install.sh` on Fedora and/or Arch (package-name coverage).
 - [ ] Add integration tests that feed captured `badblocks`/`f3read` output through

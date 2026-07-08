@@ -152,14 +152,30 @@ Reading the kernel log usually requires root on modern distros
 (`kernel.dmesg_restrict=1`, journal ACLs), so this step also goes through
 `pkexec` and may prompt for authentication.
 
-When a privileged step itself fails (e.g. `f3probe`), the app logs the tool's
-exit status, the tail of its own output, and a hint for the common `pkexec`
-exit codes (126 = authentication dismissed/denied, 127 = tool not installed),
-and it carries a concise reason into the operation summary itself (for example
-`f3probe failed: device is write-protected (read-only)` rather than a bare
-`f3probe failed`). Before running `f3probe`, the app also checks that the device
-node still exists and is not write-protected (`lsblk -ndo RO`), so the most
-common causes of an immediate failure are named precisely.
+Every step logs the exact command it is about to run first (with the `pkexec`
+prefix for elevated steps), for example
+`$ pkexec badblocks -wsv -b 4096 -t random /dev/sdX`, so if a step fails you can
+copy that line and re-run it in a terminal to see the tool's own messages.
+
+When a privileged step itself fails (e.g. `f3probe`, `badblocks`), the app logs
+the tool's exit status, its own output (up to the last ~25 lines, verbatim), and
+a hint for the common `pkexec` exit codes (126 = authentication dismissed/denied,
+127 = tool not installed), and it carries a concise reason into the operation
+summary itself (for example `f3probe failed: device is write-protected
+(read-only)` rather than a bare `f3probe failed`). The concise reason is taken
+from an error line in the output, or failing that the tool's last printed line
+(a CLI's final line is almost always its real error message), so you no longer
+get an opaque "exit code 1". Before running `f3probe`, the app also checks that
+the device node still exists and is not write-protected (`lsblk -ndo RO`), so the
+most common causes of an immediate failure are named precisely.
+
+When the destructive **surface test** (`badblocks -w`) finds bad blocks, each one
+is listed as a byte offset and 512-byte sector range together with the
+read/write/comparison error breakdown, so you can see exactly which sectors are
+bad. If `badblocks` itself fails to run, the app diagnoses why - a partition
+being mounted/in use (it lists the current mounts and the `umount` command to
+fix it), a permission problem, or a bad parameter - and points you at the logged
+command to reproduce it.
 
 For `f3probe` specifically, a failure is interpreted into a plain-language
 **verdict** so you know what to do with the drive: *damaged* (unreadable/
@@ -180,11 +196,13 @@ cargo test
 The suite covers the core safety invariant (no system/non-USB disk is ever
 rebuild-eligible, while every disk is scannable, checked against the host's real
 block devices), lsblk JSON
-parsing, `badblocks` output parsing and progress tracking, filesystem-label
-sanitization, partition-path construction, `f3read` data-loss detection,
-kernel-log diagnostic filtering, mountpoint parsing, filesystem enumeration,
-file-tree walking, read-error (media vs. non-media) classification, `f3probe`
-failure classification, and throughput metering/formatting plus f3 rate parsing.
+parsing, `badblocks` output parsing/progress tracking and error-breakdown
+parsing, filesystem-label sanitization, partition-path construction, `f3read`
+data-loss detection, tool-failure concise-reason distillation (including the
+last-line fallback), kernel-log diagnostic filtering, mountpoint parsing,
+filesystem enumeration, file-tree walking, read-error (media vs. non-media)
+classification, `f3probe` failure classification, and throughput
+metering/formatting plus f3 rate parsing.
 
 ## Project layout
 

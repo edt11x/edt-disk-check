@@ -53,6 +53,7 @@ pub fn mount(
         args.push("-o".to_string());
         args.push("ro".to_string());
     }
+    ctx.command("udisksctl", &args, false);
     let mut mountpoint: Option<String> = None;
     let res = privileged::run_streaming("udisksctl", &args, false, cancel, |line| {
         if mountpoint.is_none() {
@@ -70,9 +71,11 @@ pub fn mount(
 
 /// Unmount `part` via udisksctl. Best-effort; returns whether it succeeded.
 pub fn unmount(ctx: &OpContext, part: &str) -> bool {
+    let args = ["unmount".to_string(), "-b".to_string(), part.to_string()];
+    ctx.command("udisksctl", &args, false);
     let res = privileged::run_streaming(
         "udisksctl",
-        &["unmount".into(), "-b".into(), part.to_string()],
+        &args,
         false,
         &Arc::new(AtomicBool::new(false)),
         |line| ctx.info(line.to_string()),

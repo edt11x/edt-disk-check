@@ -144,7 +144,14 @@ Each step is `pkexec`-elevated. Progress fractions in parentheses.
    or recover files) and fold a concise reason into the summary. The kernel-log
    investigation (§4.4) then runs.
 3. **Surface test (optional)** `badblocks -wsv -b 4096 [-t random] <device>`
-   (0.15–0.55). Any bad blocks → abort (do not format a bad drive).
+   (0.15–0.55). Any bad blocks → abort (do not format a bad drive). Bad blocks
+   are listed individually in the log, translating badblocks' block numbers into
+   byte offsets and 512-byte sector ranges, plus the `(read/write/comparison)`
+   error breakdown. If badblocks itself exits non-zero, the failure is reported
+   with its own output and targeted guidance (`report_surface_failure_guidance`):
+   *in use / not safe* (a partition is mounted - lists current mounts and the
+   `umount` command), *permission*, or *bad parameter* (points at the logged
+   command), else a generic "re-run the shown command" hint.
 4. **Wipe signatures** `wipefs -a <device>` (0.55).
 5. **Partition** `parted <device> --script mklabel msdos` then
    `parted <device> --script mkpart primary 1MiB 100%` (0.6); wait for the new
@@ -184,11 +191,20 @@ On any failure that is **not** a user cancellation, the worker calls
 - If no keyword matches, still show the most recent device lines (or the log
   tail) as context.
 
-Additionally, when a privileged tool step itself fails, log its exit status, the
-tail (~12 lines) of its own output, and a hint for common `pkexec` codes
-(126 = authentication dismissed/denied, 127 = tool not found), and fold a concise
-one-line reason (a captured error-ish output line, else the mapped exit code)
-into the operation summary so it is visible without opening the log.
+**Reproducibility:** every operation step logs its exact command line before it
+runs (`OpContext::command`, with the `pkexec` prefix for elevated steps), so any
+failing step can be copied and re-run in a terminal, e.g.
+`$ pkexec badblocks -wsv -b 4096 -t random /dev/sdX`.
+
+Additionally, when a privileged tool step itself fails, log its exit status, its
+own output (up to the last ~25 non-empty lines, verbatim), and a hint for common
+`pkexec` codes (126 = authentication dismissed/denied, 127 = tool not found), and
+fold a concise one-line reason into the operation summary so it is visible
+without opening the log. The reason is chosen as (1) a line matching an error
+marker, else (2) the tool's **last non-empty line** (a failing CLI's final line
+is almost always its error message - this is what prevents bare "exit code N"
+summaries), else (3) the mapped exit code. If a tool prints nothing at all, the
+log says so and points at the reproducible command above.
 
 ### 4.5 Progress, logging, cancellation
 - One operation at a time. Long work runs on a worker thread; the UI polls an
@@ -264,11 +280,12 @@ logic is unit-testable without a UI.
 `main.rs` (event loop/wiring) · `model.rs` · `lsblk.rs` (enumeration+safety) ·
 `privileged.rs` (pkexec streaming runner + `exit_hint`) · `diagnostics.rs` ·
 `worker.rs` (thread + triggers diagnostics) · `ops/mod.rs` (`OpContext`) ·
-`ops/badblocks.rs` (shared parsing + progress/rate tracker) ·
+`ops/badblocks.rs` (shared parsing + progress/rate tracker + error-breakdown) ·
 `ops/mount.rs` (udisks mount/unmount) · `ops/rate.rs` (throughput metering,
 formatting, and f3 rate parsing) · `ops/fileread.rs` (scan pass 2) ·
 `ops/scan.rs` (two-pass scan) · `ops/rebuild.rs` (destructive pipeline + fsck +
-f3probe failure verdicts). UI in `ui/app.slint`.
+f3probe/surface-test failure verdicts + bad-block listing). Every step logs its
+exact command via `OpContext::command`. UI in `ui/app.slint`.
 
 ---
 
@@ -296,13 +313,14 @@ f3probe failure verdicts). UI in `ui/app.slint`.
   the same file; tests must be deterministic and free of real device I/O.
 - The safety invariant (S1/S2) is asserted against the host's real block devices
   in `lsblk.rs` tests: no system/non-USB disk is ever eligible.
-- Current suite: **35 tests** covering safety, lsblk JSON parsing, badblocks
-  parsing/progress, filesystem-label sanitization, partition-path building,
-  f3read loss detection, tool-failure concise-reason distillation, f3probe
-  failure classification, throughput metering/formatting and f3 rate parsing,
-  filesystem enumeration, file-tree walking, read-error classification,
-  mountpoint parsing, scan preview, diagnostics filtering + recent-context,
-  pkexec exit-code hints, and output sanitization.
+- Current suite: **36 tests** covering safety, lsblk JSON parsing, badblocks
+  parsing/progress and error-breakdown parsing, filesystem-label sanitization,
+  partition-path building, f3read loss detection, tool-failure concise-reason
+  distillation (incl. last-line fallback), f3probe failure classification,
+  throughput metering/formatting and f3 rate parsing, filesystem enumeration,
+  file-tree walking, read-error classification, mountpoint parsing, scan preview,
+  diagnostics filtering + recent-context, pkexec exit-code hints, and output
+  sanitization.
 - Quality gates (all must pass): `cargo test`, `cargo fmt --check`,
   `cargo clippy --all-targets` (warning-free), `shellcheck install.sh
   packaging/*.sh`.

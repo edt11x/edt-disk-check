@@ -68,6 +68,14 @@ impl OpContext {
         self.log(LogLine::success(text));
     }
 
+    /// Log the exact command line about to run (with the `pkexec` prefix when
+    /// elevated) so the user can see the parameters and reproduce it in a
+    /// terminal. Central to making failures self-diagnosable.
+    pub fn command(&self, program: &str, args: &[String], privileged: bool) {
+        let prefix = if privileged { "pkexec " } else { "" };
+        self.info(format!("$ {prefix}{program} {}", args.join(" ")));
+    }
+
     pub fn progress(&self, fraction: f32, phase: impl Into<String>) {
         self.progress_detail(fraction, phase, String::new());
     }

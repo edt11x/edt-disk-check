@@ -29,11 +29,19 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
   consistency check on the freshly built filesystem. End-to-end verify tolerates
   the desktop auto-mounting the new fs (findmnt fallback) and surfaces a concrete
   reason (tool output/exit code) in the summary on any incomplete verify.
-- Actionable failure reporting: privileged tool failures (f3probe, wipefs,
-  parted, mkfs) log exit status + the tool's own output tail + a hint for common
-  pkexec exit codes (126 dismissed/denied, 127 not found), and a concise reason
-  is carried into the operation summary (e.g. `f3probe failed: device is
-  write-protected (read-only)`). f3probe has pre-flight checks (device node still
+- Actionable failure reporting: every step logs its exact command first
+  (`OpContext::command`, pkexec-prefixed when elevated) so a failing step can be
+  re-run manually. Privileged tool failures (f3probe, badblocks, wipefs, parted,
+  mkfs, f3write/f3read, udisksctl, fsck) log exit status + the tool's own output
+  (up to ~25 verbatim lines) + a hint for common pkexec exit codes (126
+  dismissed/denied, 127 not found), and a concise reason is carried into the
+  operation summary. The concise reason prefers an error-marker line, then the
+  tool's last non-empty line (a CLI's final line is almost always its real
+  error), then the exit code - so vague "exit code N" summaries are gone. The
+  surface test lists each bad block as a byte offset + 512-byte sector range with
+  the read/write/comparison breakdown, and classifies a badblocks run failure
+  (in-use/mounted → lists current mounts + `umount` command, permission, bad
+  parameter). f3probe has pre-flight checks (device node still
   present; not write-protected via `lsblk -ndo RO`) that name the common
   immediate-failure causes precisely. A non-zero f3probe exit is further
   classified from its output into a plain-language verdict (Damaged / MediaError /
@@ -46,11 +54,12 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
 - Installers: `packaging/build-deb.sh`, `install.sh`, `packaging/make-dist.sh`.
 - Shared `badblocks` parsing extracted to `ops/badblocks.rs`; throughput metering
   in `ops/rate.rs`.
-- 35 unit tests (safety invariant, JSON parsing, badblocks parsing, label
-  sanitization, partition paths, f3read loss detection, tool-failure concise
-  reason, f3probe failure classification, rate metering/formatting + f3 rate
-  parsing, diagnostics filtering, mountpoint parsing, filesystem enumeration,
-  file walking, read-error class).
+- 36 unit tests (safety invariant, JSON parsing, badblocks parsing +
+  error-breakdown, label sanitization, partition paths, f3read loss detection,
+  tool-failure concise reason incl. last-line fallback, f3probe failure
+  classification, rate metering/formatting + f3 rate parsing, diagnostics
+  filtering, mountpoint parsing, filesystem enumeration, file walking,
+  read-error class).
 - Reusable Cursor workflows: `build-and-install-workflow`, `commit-workflow`
   (skills under `.cursor/skills/` + commands under `.cursor/commands/`).
 

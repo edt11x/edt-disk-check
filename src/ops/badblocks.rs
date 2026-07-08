@@ -100,6 +100,15 @@ pub fn parse_bad_count(line: &str) -> Option<u64> {
     re.captures(line)?.get(1)?.as_str().parse::<u64>().ok()
 }
 
+/// Parse the `(R/W/C errors)` breakdown badblocks appends to its summary line,
+/// e.g. `Pass completed, 3 bad blocks found. (1/2/0 errors)` -> `1/2/0`. The
+/// three counts are read / write / comparison (corruption) errors.
+pub fn parse_error_breakdown(line: &str) -> Option<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"\((\d+/\d+/\d+)\s+errors\)").unwrap());
+    Some(re.captures(line)?.get(1)?.as_str().to_string())
+}
+
 /// True if the line is a bare number, i.e. a bad-block LBA `badblocks` prints.
 pub fn is_lba_line(line: &str) -> bool {
     let t = line.trim();
@@ -178,6 +187,19 @@ mod tests {
             Some(12)
         );
         assert_eq!(parse_bad_count("checking blocks"), None);
+    }
+
+    #[test]
+    fn parse_error_breakdown_extracts_rwc_counts() {
+        assert_eq!(
+            parse_error_breakdown("Pass completed, 0 bad blocks found. (0/0/0 errors)"),
+            Some("0/0/0".to_string())
+        );
+        assert_eq!(
+            parse_error_breakdown("Pass completed, 6 bad blocks found. (1/2/3 errors)"),
+            Some("1/2/3".to_string())
+        );
+        assert_eq!(parse_error_breakdown("30.52% done"), None);
     }
 
     #[test]
