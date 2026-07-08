@@ -9,26 +9,45 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
+use super::rate::{format_rate, RateMeter};
+
 /// Tracks `badblocks` progress across output lines and renders a granular
-/// "processed / total blocks (percent)" detail string.
-#[derive(Default)]
+/// "processed / total blocks (percent)" detail string, plus a live throughput
+/// estimate derived from the block count and wall-clock time.
 pub struct ProgressTracker {
     total_blocks: Option<u64>,
+    /// Bytes per block, used to convert block progress into a byte throughput.
+    block_size: u64,
+    meter: RateMeter,
 }
 
 impl ProgressTracker {
-    pub fn new() -> Self {
-        Self::default()
+    /// `block_size` is the `-b` value passed to badblocks (bytes per block).
+    pub fn new(block_size: u64) -> Self {
+        Self {
+            total_blocks: None,
+            block_size,
+            meter: RateMeter::new(),
+        }
     }
 
-    /// Feed one output line. Returns `Some((fraction, detail))` when the line
-    /// reports progress, where `fraction` is in [0.0, 1.0].
-    pub fn observe(&mut self, line: &str) -> Option<(f32, String)> {
+    /// Feed one output line. Returns `Some((fraction, detail, rate))` when the
+    /// line reports progress, where `fraction` is in [0.0, 1.0] and `rate` is a
+    /// throughput string like `28.4 MB/s` (empty until an estimate is ready).
+    pub fn observe(&mut self, line: &str) -> Option<(f32, String, String)> {
         if let Some(last) = parse_last_block(line) {
             self.total_blocks = Some(last + 1);
         }
         let pct = parse_percent(line)?;
-        Some((pct / 100.0, self.detail_at(pct)))
+        let rate = match self.total_blocks {
+            Some(total) => {
+                let done = ((pct as f64 / 100.0) * total as f64) as u64;
+                let bytes = done.saturating_mul(self.block_size);
+                self.meter.sample(bytes).map(format_rate).unwrap_or_default()
+            }
+            None => String::new(),
+        };
+        Some((pct / 100.0, self.detail_at(pct), rate))
     }
 
     /// The detail string for a given percentage using the known total.
@@ -169,13 +188,16 @@ mod tests {
 
     #[test]
     fn tracker_reports_block_counts_after_total_known() {
-        let mut t = ProgressTracker::new();
-        // Before the total is known, percentage-only detail.
-        assert_eq!(t.observe("50.0% done"), Some((0.5, "50.0%".to_string())));
+        let mut t = ProgressTracker::new(4096);
+        // Before the total is known, percentage-only detail and no rate.
+        let (frac, detail, rate) = t.observe("50.0% done").unwrap();
+        assert!((frac - 0.5).abs() < f32::EPSILON);
+        assert_eq!(detail, "50.0%");
+        assert_eq!(rate, "");
         // Learn the total from the preamble (no progress on this line).
         assert_eq!(t.observe("Checking blocks 0 to 199"), None);
         // Now details include block counts (total = 200).
-        let (frac, detail) = t.observe("50.0% done").unwrap();
+        let (frac, detail, _rate) = t.observe("50.0% done").unwrap();
         assert!((frac - 0.5).abs() < f32::EPSILON);
         assert_eq!(detail, "100 / 200 blocks (50.0%)");
         assert_eq!(t.completion_detail(), "200 / 200 blocks (100.0%)");

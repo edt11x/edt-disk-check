@@ -12,6 +12,14 @@ Ordered roughly by value. See `PLAN.md` for context.
       the destructive rebuild stays disabled for it.
 - [ ] Confirm the block-scan progress bar advances live (badblocks backspace
       meter is now parsed) on a real, slow USB scan.
+- [ ] Confirm the live data-rate readout is sensible on real hardware for each
+      pass (block scan, file read, surface test, f3write/f3read) and settles to
+      the drive's steady read/write speed.
+- [ ] Confirm the running test's button stays highlighted/relabeled for the whole
+      operation and that re-clicks are ignored (no confirm-dialog reopen).
+- [ ] Exercise an f3probe failure on a real bad/fake drive and confirm the
+      verdict (damaged / media error / erratic) and "what to do next" guidance
+      match reality.
 - [ ] Verify the read-only file pass mounts `ro`, streams filenames, and unmounts
       cleanly; confirm the rebuild's final `fsck` reports clean on a fresh fs.
 - [ ] Verify `.deb` install on a clean Debian/Ubuntu VM (`apt install ./*.deb`).
@@ -20,7 +28,8 @@ Ordered roughly by value. See `PLAN.md` for context.
       the parsers (fixtures), so parsing regressions are caught without hardware.
 
 ## Features / UX
-- [ ] Show f3probe real-vs-reported capacity and read/write speeds prominently.
+- [ ] Show f3probe real-vs-reported capacity prominently (live read/write speeds
+      are now shown on the main page during each pass).
 - [ ] Optional read-only "rescue/image with ddrescue" action for failing drives
       (pull data off before any scan).
 - [ ] Persist a per-run report (log + verdict) to a file the user can save.

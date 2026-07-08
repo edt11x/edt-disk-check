@@ -105,6 +105,11 @@ export component AppWindow inherits Window {
     in property <string> phase;
     in property <string> progress-caption;
     in property <string> status-summary;
+    // Live throughput label, e.g. "Read 28.4 MB/s" / "Write 14.5 MB/s".
+    in property <string> rate;
+    // Which operation is currently running: 0 none, 1 scan, 2 rebuild. Used to
+    // keep the button that launched the running op highlighted.
+    in property <int> running-op: 0;
     in-out property <int> selected-index: -1;
 
     // --- callbacks to Rust ---
@@ -157,10 +162,20 @@ export component AppWindow inherits Window {
                 width: 420px;
                 horizontal-stretch: 0;
                 alignment: center;
+                spacing: 4px;
                 GranularProgress {
                     fraction: root.busy ? root.progress : (root.status-summary != "" ? 1.0 : 0.0);
                     active: root.busy;
                     caption: root.busy ? root.progress-caption : (root.status-summary != "" ? root.status-summary : "Idle");
+                }
+                // Prominent live data rate for reads/writes.
+                Text {
+                    text: root.rate != "" ? root.rate : "";
+                    visible: root.rate != "";
+                    color: #4fd08a;
+                    font-size: 15px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
                 }
             }
         }
@@ -245,9 +260,17 @@ export component AppWindow inherits Window {
                             wrap: word-wrap;
                         }
                         Button {
-                            text: "Scan for errors (read-only)";
-                            enabled: root.has-selection() && !root.busy;
-                            clicked => { root.scan(root.selected-index); }
+                            text: root.running-op == 1 ? "Scanning... (running)" : "Scan for errors (read-only)";
+                            // Stay highlighted (accent) while this scan runs; the
+                            // running button is kept enabled so it renders lit, but
+                            // re-clicks are ignored while busy.
+                            primary: root.running-op == 1;
+                            enabled: root.has-selection() && (!root.busy || root.running-op == 1);
+                            clicked => {
+                                if (!root.busy) {
+                                    root.scan(root.selected-index);
+                                }
+                            }
                         }
                     }
                 }
@@ -294,13 +317,19 @@ export component AppWindow inherits Window {
                             checked <=> root.surface-full;
                         }
                         Button {
-                            text: "Destructive rebuild...";
-                            enabled: root.has-selection() && root.selected().can-rebuild && !root.busy;
+                            text: root.running-op == 2 ? "Rebuilding... (running)" : "Destructive rebuild...";
+                            // Stay highlighted (accent) while this rebuild runs;
+                            // kept enabled so it renders lit, but re-clicks are
+                            // ignored while busy so the confirm dialog can't reopen.
+                            primary: root.running-op == 2;
+                            enabled: root.has-selection() && root.selected().can-rebuild && (!root.busy || root.running-op == 2);
                             clicked => {
-                                root.ack-data = false;
-                                root.ack-device = false;
-                                root.confirm-step = 1;
-                                root.confirm-visible = true;
+                                if (!root.busy) {
+                                    root.ack-data = false;
+                                    root.ack-device = false;
+                                    root.confirm-step = 1;
+                                    root.confirm-visible = true;
+                                }
                             }
                         }
                     }

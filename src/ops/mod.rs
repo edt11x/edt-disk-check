@@ -5,6 +5,7 @@
 pub mod badblocks;
 pub mod fileread;
 pub mod mount;
+pub mod rate;
 pub mod rebuild;
 pub mod scan;
 
@@ -78,10 +79,23 @@ impl OpContext {
         phase: impl Into<String>,
         detail: impl Into<String>,
     ) {
+        self.progress_rate(fraction, phase, detail, String::new());
+    }
+
+    /// Emit progress with both a granular detail line and a throughput label
+    /// (e.g. `Read 28.4 MB/s`) for display on the main page.
+    pub fn progress_rate(
+        &self,
+        fraction: f32,
+        phase: impl Into<String>,
+        detail: impl Into<String>,
+        rate: impl Into<String>,
+    ) {
         let _ = self.tx.send(Update::Progress {
             fraction: fraction.clamp(0.0, 1.0),
             phase: phase.into(),
             detail: detail.into(),
+            rate: rate.into(),
         });
     }
 

@@ -122,12 +122,14 @@ pub enum FsKind {
 pub enum Update {
     /// A line of log output to append.
     Log(LogLine),
-    /// Progress fraction in [0.0, 1.0], a short status phrase, and an optional
-    /// granular detail line (e.g. processed/total block counts).
+    /// Progress fraction in [0.0, 1.0], a short status phrase, an optional
+    /// granular detail line (e.g. processed/total block counts), and an optional
+    /// throughput label (e.g. `Read 28.4 MB/s`) shown on the main page.
     Progress {
         fraction: f32,
         phase: String,
         detail: String,
+        rate: String,
     },
     /// The current operation finished.
     Finished(OpOutcome),

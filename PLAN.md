@@ -14,7 +14,11 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
 - Core app: enumeration + safety (`lsblk.rs`), read-only scan (`ops/scan.rs`),
   destructive rebuild pipeline (`ops/rebuild.rs`), privileged runner
   (`privileged.rs`), worker/threading (`worker.rs`), Slint UI (`ui/app.slint`).
-- Header progress bar with processed/total block counts and percent.
+- Header progress bar with processed/total block counts and percent, plus a live
+  data-rate readout on the main page (`ops/rate.rs`): `Read`/`Write`/`R/W <rate>`
+  during badblocks, the file-read pass, the destructive surface test, and
+  f3write/f3read. Rates are computed from bytes×time (smoothed EMA meter) or
+  parsed from f3's own output.
 - Failure diagnostics from `journalctl -k --since` / `dmesg` (`diagnostics.rs`).
 - Read-only scan in two passes (both no-write): (1) `badblocks -sv` block pass,
   (2) file pass in `ops/fileread.rs` that mounts each filesystem read-only and
@@ -31,16 +35,21 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
   is carried into the operation summary (e.g. `f3probe failed: device is
   write-protected (read-only)`). f3probe has pre-flight checks (device node still
   present; not write-protected via `lsblk -ndo RO`) that name the common
-  immediate-failure causes precisely. The kernel-log diagnostics always print the
-  manual `journalctl`/`dmesg` command and, when no fault keywords match, fall
-  back to recent device/tail context.
+  immediate-failure causes precisely. A non-zero f3probe exit is further
+  classified from its output into a plain-language verdict (Damaged / MediaError /
+  Erratic / NoOutput / Other) telling the user whether to retry, recover data, or
+  replace the drive, always followed by a "What you can do next" block. The
+  kernel-log diagnostics always print the manual `journalctl`/`dmesg` command and,
+  when no fault keywords match, fall back to recent device/tail context.
 - Shared udisks mount/unmount helper (`ops/mount.rs`), reused by scan + rebuild.
 - Single self-contained release binary (LTO + strip).
 - Installers: `packaging/build-deb.sh`, `install.sh`, `packaging/make-dist.sh`.
-- Shared `badblocks` parsing extracted to `ops/badblocks.rs`.
-- 28 unit tests (safety invariant, JSON parsing, badblocks parsing, label
+- Shared `badblocks` parsing extracted to `ops/badblocks.rs`; throughput metering
+  in `ops/rate.rs`.
+- 35 unit tests (safety invariant, JSON parsing, badblocks parsing, label
   sanitization, partition paths, f3read loss detection, tool-failure concise
-  reason, diagnostics filtering, mountpoint parsing, filesystem enumeration,
+  reason, f3probe failure classification, rate metering/formatting + f3 rate
+  parsing, diagnostics filtering, mountpoint parsing, filesystem enumeration,
   file walking, read-error class).
 - Reusable Cursor workflows: `build-and-install-workflow`, `commit-workflow`
   (skills under `.cursor/skills/` + commands under `.cursor/commands/`).
@@ -56,6 +65,13 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
 - Non-destructive scan is strictly read-only; `badblocks -n` not offered.
 - badblocks progress uses backspaces, not newlines: the streaming reader
   interprets backspace runs as frame boundaries so live progress surfaces.
+- Data rate is a smoothed recent average in decimal MB/s (matching how drive
+  speeds are quoted); the meter rebases cleanly across badblocks pass boundaries
+  (counter resets) instead of reporting negative rates.
+- The button that launched the running op stays highlighted (`primary`) and
+  labelled "…(running)" via a `running-op` property; it is kept enabled so it
+  renders lit, but re-clicks are ignored while busy (so rebuild's confirm dialog
+  can't reopen).
 - Commit convention: Conventional Commits; push directly to `main` (personal
   GitLab repo). No Jira ticket for this work.
 

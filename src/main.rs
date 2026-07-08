@@ -181,12 +181,20 @@ fn start_operation(
         return; // one op at a time.
     }
 
+    // Which button to keep highlighted while the op runs: 1 scan, 2 rebuild.
+    let running_op = match &op {
+        OpKind::Scan => 1,
+        OpKind::Rebuild(_) => 2,
+    };
+
     log_model.set_vec(Vec::new());
     ui.set_busy(true);
+    ui.set_running_op(running_op);
     ui.set_progress(0.0);
     ui.set_phase("Starting...".into());
     ui.set_progress_caption("Starting...".into());
     ui.set_status_summary("".into());
+    ui.set_rate("".into());
 
     let (tx, rx) = mpsc::channel::<Update>();
     let running = worker::start(device, op, tx);
@@ -219,6 +227,7 @@ fn drain_updates(
                     fraction,
                     phase,
                     detail,
+                    rate,
                 }) => {
                     ui.set_progress(fraction);
                     ui.set_phase(phase.clone().into());
@@ -228,6 +237,11 @@ fn drain_updates(
                         format!("{phase} - {detail}")
                     };
                     ui.set_progress_caption(caption.into());
+                    // Only overwrite the rate when this update carries one, so a
+                    // detail-only progress tick doesn't blank a live rate.
+                    if !rate.is_empty() {
+                        ui.set_rate(rate.into());
+                    }
                 }
                 Ok(Update::Finished(outcome)) => {
                     finished = Some(outcome.summary);
@@ -244,7 +258,9 @@ fn drain_updates(
 
     if let Some(summary) = finished {
         ui.set_busy(false);
+        ui.set_running_op(0);
         ui.set_status_summary(summary.into());
+        ui.set_rate("".into());
         {
             let mut st = state.borrow_mut();
             st.running = None;

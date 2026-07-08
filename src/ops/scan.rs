@@ -163,12 +163,17 @@ fn block_scan_pass(ctx: &OpContext, device: &Device) -> Pass1 {
 
     let mut bad_blocks: Vec<String> = Vec::new();
     let mut reported_count: Option<u64> = None;
-    let mut progress = ProgressTracker::new();
+    let mut progress = ProgressTracker::new(4096);
 
     let result =
         crate::privileged::run_streaming("badblocks", &args, true, ctx.cancel_flag(), |line| {
-            if let Some((fraction, detail)) = progress.observe(line) {
-                ctx.progress_detail(fraction * PASS1_END, "Scanning blocks", detail);
+            if let Some((fraction, detail, rate)) = progress.observe(line) {
+                let rate_label = if rate.is_empty() {
+                    String::new()
+                } else {
+                    format!("Read {rate}")
+                };
+                ctx.progress_rate(fraction * PASS1_END, "Scanning blocks", detail, rate_label);
             }
 
             if let Some(n) = badblocks::parse_bad_count(line) {

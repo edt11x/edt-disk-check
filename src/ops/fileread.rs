@@ -17,6 +17,7 @@ use serde_json::Value;
 use crate::model::Device;
 
 use super::mount;
+use super::rate::{format_rate, RateMeter};
 use super::OpContext;
 
 /// A mountable filesystem found on the device.
@@ -135,6 +136,8 @@ pub fn run(ctx: &OpContext, device: &Device, lo: f32, hi: f32) -> FileReadOutcom
 
     ctx.info(format!("Reading {} file(s)...", items.len()));
     let total = items.len();
+    let mut meter = RateMeter::new();
+    let mut bytes_done: u64 = 0;
     for (i, item) in items.iter().enumerate() {
         if ctx.is_cancelled() {
             outcome.cancelled = true;
@@ -142,13 +145,21 @@ pub fn run(ctx: &OpContext, device: &Device, lo: f32, hi: f32) -> FileReadOutcom
         }
         let rel = display_path(&item.root, &item.path);
         let frac = i as f32 / total as f32;
-        ctx.progress_detail(
+        let rate = match meter.sample(bytes_done) {
+            Some(bps) => format!("Read {}", format_rate(bps)),
+            None => String::new(),
+        };
+        ctx.progress_rate(
             map(frac),
             "Reading files",
             format!("{rel}  [{}/{}]", i + 1, total),
+            rate,
         );
         match read_file(ctx, &item.path) {
-            ReadResult::Ok => outcome.files_ok += 1,
+            ReadResult::Ok(n) => {
+                outcome.files_ok += 1;
+                bytes_done = bytes_done.saturating_add(n);
+            }
             ReadResult::IoError(msg) => {
                 ctx.error(format!("UNREADABLE (I/O error): {rel} - {msg}"));
                 outcome.io_failures.push(rel);
@@ -182,7 +193,8 @@ fn unmount_all(ctx: &OpContext, parts: &[String]) {
 }
 
 enum ReadResult {
-    Ok,
+    /// File read fully; carries the number of bytes read (for throughput).
+    Ok(u64),
     IoError(String),
     OtherError(String),
     Cancelled,
@@ -201,13 +213,14 @@ fn read_file(ctx: &OpContext, path: &Path) -> ReadResult {
         Err(e) => return error_result(&e),
     };
     let mut buf = vec![0u8; READ_CHUNK];
+    let mut read_total: u64 = 0;
     loop {
         if ctx.is_cancelled() {
             return ReadResult::Cancelled;
         }
         match file.read(&mut buf) {
-            Ok(0) => return ReadResult::Ok,
-            Ok(_) => {}
+            Ok(0) => return ReadResult::Ok(read_total),
+            Ok(n) => read_total = read_total.saturating_add(n as u64),
             Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => return error_result(&e),
         }

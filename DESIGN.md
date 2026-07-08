@@ -30,12 +30,13 @@ main.rs  --- spawns --->  worker thread (worker.rs)
 | `model.rs` | UI-independent types: `Device`, `SafetyClass`, `OpKind`, `RebuildOptions`, `Update`, `LogLine`, `OpOutcome`. |
 | `lsblk.rs` | `lsblk --json` enumeration; resolves system disks via `findmnt` + `lsblk -s`; computes `is_usb` / `is_system` / `is_mounted`. |
 | `privileged.rs` | Runs external commands (optionally via `pkexec`), streaming `\r`/`\n`-delimited output chunks; best-effort cancel. |
-| `ops/mod.rs` | `OpContext`: log/progress/finish helpers, cancel flag, and test start time. |
-| `ops/badblocks.rs` | Shared `badblocks` output parsing + `ProgressTracker` (block-count/percent detail). |
+| `ops/mod.rs` | `OpContext`: log/progress/rate/finish helpers, cancel flag, and test start time. |
+| `ops/badblocks.rs` | Shared `badblocks` output parsing + `ProgressTracker` (block-count/percent detail + throughput via `RateMeter`). |
 | `ops/mount.rs` | Shared udisks mount/unmount helpers (`parse_mountpoint`, `current_mountpoint`, `mount` ro/rw, `unmount`); reused by scan pass 2 and rebuild verify. |
-| `ops/fileread.rs` | Scan pass 2: enumerate filesystems (lsblk JSON), mount read-only, walk the tree, read every file in-process, classify media vs. non-media read errors. |
+| `ops/rate.rs` | Throughput metering (`RateMeter`, smoothed EMA over cumulative-byte samples), `format_rate`, and `parse_rate` (lifts f3write/f3read's own speed from output). |
+| `ops/fileread.rs` | Scan pass 2: enumerate filesystems (lsblk JSON), mount read-only, walk the tree, read every file in-process (metering throughput), classify media vs. non-media read errors. |
 | `ops/scan.rs` | Two-pass read-only scan: pass 1 `badblocks -sv` (0-0.5 progress), pass 2 file-read (0.5-1.0); combines both into one verdict. |
-| `ops/rebuild.rs` | Destructive pipeline: unmount, f3probe, optional surface test, wipefs, parted, mkfs, f3write/f3read verify, final read-only `fsck`. |
+| `ops/rebuild.rs` | Destructive pipeline: unmount, f3probe (+ failure verdict classification), optional surface test, wipefs, parted, mkfs, f3write/f3read verify, final read-only `fsck`. |
 | `worker.rs` | Runs the chosen op on a thread; triggers diagnostics on failure. |
 | `diagnostics.rs` | On failure, searches kernel logs (`journalctl -k --since`, fallback `dmesg`) for device-related faults. |
 
@@ -76,13 +77,25 @@ main.rs  --- spawns --->  worker thread (worker.rs)
   (e.g. `f3probe failed: <reason>`). `f3probe` also runs pre-flight checks
   (device node still present; not write-protected via `lsblk -ndo RO`) so the
   common immediate-failure causes are named before the tool even launches.
+  A non-zero `f3probe` exit is additionally classified from its output
+  (`classify_probe_failure`) into a plain-language verdict - Damaged, MediaError,
+  Erratic, NoOutput, or Other - so the user is told whether to retry, recover
+  data, or replace the drive, always with a "What you can do next" block.
   `diagnostics` always prints the manual `journalctl`/`dmesg` command (so the
   user has a path forward even if its own prompt is dismissed) and, absent fault
   keywords, shows recent device/tail context.
 - **Destructive path is gated:** a 3-step click-through confirmation, and the
   pipeline halts if `f3probe` flags counterfeit flash.
 - **Progress detail:** `badblocks` block counts are parsed to show
-  `processed / total blocks (percent)` in a header progress bar.
+  `processed / total blocks (percent)` in a header progress bar. A live data rate
+  is shown alongside it: computed from bytes×time via a smoothed `RateMeter`
+  (block scan, file-read pass, surface test) or parsed from f3's own output
+  (`f3write`/`f3read`). The meter rebases across `badblocks` pass boundaries so a
+  counter reset never yields a negative rate.
+- **Which test is running is obvious:** the launching button stays highlighted
+  (`primary`) and relabels to "…(running)" via a `running-op` property; it is kept
+  enabled so it renders lit but ignores re-clicks while busy (so the rebuild
+  confirm dialog cannot reopen mid-run).
 - **Single self-contained binary:** Slint UI compiled in; release profile uses
   LTO + strip. Runtime deps are system libs + the native tools.
 

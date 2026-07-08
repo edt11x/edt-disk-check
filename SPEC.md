@@ -95,7 +95,9 @@ Scanning is allowed on any enumerated disk (system/non-USB included).
   (`-f` allows a mounted device to be read). Parse
   `X% done` and the `Checking blocks 0 to N` preamble to show
   `processed / total blocks (percent)`. Collect bad-block LBAs and the
-  `N bad blocks found` summary. Progress mapped to 0.0–0.5.
+  `N bad blocks found` summary. Progress mapped to 0.0–0.5. A live read
+  throughput (`Read <rate>`) is derived from block progress × block size via
+  `ops::rate::RateMeter` and shown on the main page.
 - **Pass 2 — file read.** Prove every file is retrievable through the
   filesystem:
   1. Enumerate filesystems on the device with
@@ -111,8 +113,9 @@ Scanning is allowed on any enumerated disk (system/non-USB included).
      keeps a system-disk scan out of `/proc`, `/sys`, `/dev`, `/run`, nested
      mounts, and the USB stick itself.
   4. Read each file end to end **in-process** (Rust `File::read`, 1 MiB chunks,
-     bytes discarded). Show each file path in the live status. Check the cancel
-     flag between chunks.
+     bytes discarded). Show each file path in the live status, plus a live read
+     throughput (`Read <rate>`) fed from bytes read into `ops::rate::RateMeter`.
+     Check the cancel flag between chunks.
   5. Classify read failures: EIO (`raw_os_error == 5`) or any other read error =
      **media fault**; `PermissionDenied`/`NotFound` = **non-media** (reported,
      not counted as media failure).
@@ -129,9 +132,17 @@ Each step is `pkexec`-elevated. Progress fractions in parentheses.
 2. **f3probe** `--destructive --time-ops <device>` (0.08). Pre-flight first: if
    the device node no longer exists, or it is write-protected (`lsblk -ndo RO`
    returns `1`), abort with that precise reason before launching the tool. If
-   output indicates counterfeit/"bad news" → **halt** (S4). No explicit verdict
-   but clean exit → treat as genuine with a warning. On any non-zero exit, the
-   failure summary carries a concise reason (`f3probe failed: <reason>`).
+   output indicates counterfeit/"bad news"/damaged → **halt** (S4) with a
+   plain-language verdict and a data-recovery hint. No explicit verdict but clean
+   exit → treat as genuine with a warning. On any non-zero exit, classify the
+   failure from f3probe's own output into a **verdict** the user can act on
+   (`classify_probe_failure`): *Damaged* (unreadable/unwritable blocks → replace),
+   *MediaError* (I/O/EIO/`read_all` → recover data then replace), *Erratic*
+   (assertion/aborted → retry once on another port/cable, else replace),
+   *NoOutput*, or *Other*. Always log a "What you can do next" block (reseat on a
+   different port/cable, run `f3probe --verbose`, use the read-only Scan to check
+   or recover files) and fold a concise reason into the summary. The kernel-log
+   investigation (§4.4) then runs.
 3. **Surface test (optional)** `badblocks -wsv -b 4096 [-t random] <device>`
    (0.15–0.55). Any bad blocks → abort (do not format a bad drive).
 4. **Wipe signatures** `wipefs -a <device>` (0.55).
@@ -143,7 +154,10 @@ Each step is `pkexec`-elevated. Progress fractions in parentheses.
    uppercase, ≤ 11 chars, default `USBDRIVE`.
 7. **Verify end-to-end** (0.8–0.95): `udisksctl mount`, `f3write <mp>/`,
    `f3read <mp>/`, detect non-zero lost/corrupted/overwritten sectors, remove
-   `*.h2w`, `sync`, unmount. The desktop often auto-mounts the freshly formatted
+   `*.h2w`, `sync`, unmount. The write/read throughput f3 prints is parsed
+   (`ops::rate::parse_rate`) and shown live on the main page (`Write <rate>` /
+   `Read <rate>`); the destructive `badblocks -w` surface test shows `R/W <rate>`.
+   The desktop often auto-mounts the freshly formatted
    filesystem, so if `udisksctl mount` yields no mountpoint, fall back to
    `findmnt` (an already-mounted fs is not a failure). Corrupted data → fail; a
    genuine mount/tooling problem → "formatted but verify incomplete" (still
@@ -179,8 +193,9 @@ into the operation summary so it is visible without opening the log.
 ### 4.5 Progress, logging, cancellation
 - One operation at a time. Long work runs on a worker thread; the UI polls an
   `mpsc<Update>` channel every 100 ms on the Slint event loop.
-- `Update` variants: `Log(LogLine)`, `Progress { fraction, phase, detail }`,
-  `Finished(OpOutcome)`.
+- `Update` variants: `Log(LogLine)`,
+  `Progress { fraction, phase, detail, rate }` (`rate` is an optional throughput
+  label like `Read 28.4 MB/s`, empty when a tick carries none), `Finished(OpOutcome)`.
 - Log levels: Info, Warn, Error, Success (UI ints 0/1/2/3).
 - Cancellation sets an `AtomicBool`, checked between pipeline steps and (for the
   file pass) between read chunks. Killing a root `pkexec` child from the
@@ -192,19 +207,24 @@ into the operation summary so it is visible without opening the log.
 
 Single window (`AppWindow`, defined in `ui/app.slint`).
 
-- **Header:** title, "Refresh" button, and a prominent `GranularProgress` bar
-  (fraction + caption `"<phase> - <detail>"`, e.g. block or file counts).
+- **Header:** title, "Refresh" button, a prominent `GranularProgress` bar
+  (fraction + caption `"<phase> - <detail>"`, e.g. block or file counts), and a
+  live throughput label below it (`rate`, e.g. `Read 28.4 MB/s`).
 - **Left panel:** device list. Each `DeviceRow` shows path, name, size, model,
   transport, and badges. Every disk is selectable (all are scannable). Disks
   that cannot be rebuilt (system/non-USB) show a `block_reason` note; the
   rebuild controls are disabled while those are selected.
 - **Right panel:**
   - "Read-only scan" group: description + "Scan for errors (read-only)" button →
-    `scan(index)`.
+    `scan(index)`. While the scan runs the button stays highlighted (accent,
+    `primary`) and reads "Scanning… (running)"; re-clicks are ignored while busy.
   - "Destructive rebuild" group: filesystem ComboBox (exFAT/FAT32), label
     `LineEdit`, "Run full badblocks surface test" checkbox, "Four patterns"
     checkbox (enabled only when surface test is on), and "Destructive rebuild…"
-    button that opens the confirmation overlay.
+    button that opens the confirmation overlay. While a rebuild runs this button
+    stays highlighted and reads "Rebuilding… (running)"; re-clicks are ignored so
+    the confirm dialog cannot reopen. Which button lights up is driven by the
+    `running-op` property (0 none, 1 scan, 2 rebuild).
   - "Operation" group: current phase/summary text + "Cancel" button (enabled
     while busy).
 - **Log:** monospace, color-coded by level.
@@ -215,10 +235,10 @@ Single window (`AppWindow`, defined in `ui/app.slint`).
 
 Callbacks (Rust ↔ Slint): `refresh()`, `scan(int index)`,
 `rebuild(int index, bool fat32, string label, bool surface, bool full_patterns)`,
-`cancel-op()`. Key properties: `busy`, `progress`, `phase`, `progress-caption`,
-`status-summary`, `selected-index`, `devices`, `log-entries`, `fs-index`,
-`rebuild-label`, `surface-test`, `surface-full`, `confirm-visible`,
-`confirm-step`, `ack-data`, `ack-device`.
+`cancel-op()`. Key properties: `busy`, `running-op`, `progress`, `phase`,
+`progress-caption`, `rate`, `status-summary`, `selected-index`, `devices`,
+`log-entries`, `fs-index`, `rebuild-label`, `surface-test`, `surface-full`,
+`confirm-visible`, `confirm-step`, `ack-data`, `ack-device`.
 
 ---
 
@@ -244,9 +264,11 @@ logic is unit-testable without a UI.
 `main.rs` (event loop/wiring) · `model.rs` · `lsblk.rs` (enumeration+safety) ·
 `privileged.rs` (pkexec streaming runner + `exit_hint`) · `diagnostics.rs` ·
 `worker.rs` (thread + triggers diagnostics) · `ops/mod.rs` (`OpContext`) ·
-`ops/badblocks.rs` (shared parsing) · `ops/mount.rs` (udisks mount/unmount) ·
-`ops/fileread.rs` (scan pass 2) · `ops/scan.rs` (two-pass scan) ·
-`ops/rebuild.rs` (destructive pipeline + fsck). UI in `ui/app.slint`.
+`ops/badblocks.rs` (shared parsing + progress/rate tracker) ·
+`ops/mount.rs` (udisks mount/unmount) · `ops/rate.rs` (throughput metering,
+formatting, and f3 rate parsing) · `ops/fileread.rs` (scan pass 2) ·
+`ops/scan.rs` (two-pass scan) · `ops/rebuild.rs` (destructive pipeline + fsck +
+f3probe failure verdicts). UI in `ui/app.slint`.
 
 ---
 
@@ -274,12 +296,13 @@ logic is unit-testable without a UI.
   the same file; tests must be deterministic and free of real device I/O.
 - The safety invariant (S1/S2) is asserted against the host's real block devices
   in `lsblk.rs` tests: no system/non-USB disk is ever eligible.
-- Current suite: **29 tests** covering safety, lsblk JSON parsing, badblocks
+- Current suite: **35 tests** covering safety, lsblk JSON parsing, badblocks
   parsing/progress, filesystem-label sanitization, partition-path building,
-  f3read loss detection, tool-failure concise-reason distillation, filesystem
-  enumeration, file-tree walking, read-error classification, mountpoint parsing,
-  scan preview, diagnostics filtering + recent-context, pkexec exit-code hints,
-  and output sanitization.
+  f3read loss detection, tool-failure concise-reason distillation, f3probe
+  failure classification, throughput metering/formatting and f3 rate parsing,
+  filesystem enumeration, file-tree walking, read-error classification,
+  mountpoint parsing, scan preview, diagnostics filtering + recent-context,
+  pkexec exit-code hints, and output sanitization.
 - Quality gates (all must pass): `cargo test`, `cargo fmt --check`,
   `cargo clippy --all-targets` (warning-free), `shellcheck install.sh
   packaging/*.sh`.

@@ -112,9 +112,15 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
     match f3probe(ctx, device) {
         ProbeResult::Fake => {
             ctx.error(
-                "f3probe reports this drive is FAKE/counterfeit. Halting - do not trust it with data.",
+                "f3probe reports BAD NEWS: this drive is counterfeit or damaged - its real \
+                 usable capacity is smaller than advertised, or blocks failed to verify.",
             );
-            return fail("Counterfeit flash detected by f3probe.");
+            ctx.error(
+                "Verdict: do NOT trust this drive with data. Fake or failing flash cannot be \
+                 repaired by reformatting - replace it. (If you only want to recover existing \
+                 files, cancel and run the read-only Scan, which never writes.)",
+            );
+            return fail("Counterfeit or damaged flash detected by f3probe.");
         }
         ProbeResult::Failed(reason) => return fail(&format!("f3probe failed: {reason}")),
         ProbeResult::Cancelled => return cancelled(ctx),
@@ -428,11 +434,8 @@ fn f3probe(ctx: &OpContext, device: &Device) -> ProbeResult {
             }
         }
         Ok(r) => {
-            let reason = report_tool_failure(ctx, "f3probe", &r.status, &output);
-            ctx.error(
-                "f3probe could not validate the drive, so the rebuild cannot safely continue. \
-                 The kernel-log investigation below may show why the device misbehaved.",
-            );
+            report_tool_failure(ctx, "f3probe", &r.status, &output);
+            let reason = report_probe_failure(ctx, &device.path, &r.status, &output);
             ProbeResult::Failed(reason)
         }
         Err(e) => {
@@ -442,6 +445,146 @@ fn f3probe(ctx: &OpContext, device: &Device) -> ProbeResult {
             ProbeResult::Failed(format!("could not launch f3probe ({e})"))
         }
     }
+}
+
+/// Why an f3probe run failed, inferred from the tool's own output. This drives
+/// a plain-language verdict telling the user whether the drive is salvageable.
+#[derive(Debug, PartialEq, Eq)]
+enum ProbeFailureKind {
+    /// f3probe found blocks it could not read/write back.
+    Damaged,
+    /// f3probe aborted on an internal assertion / inconsistent results.
+    Erratic,
+    /// The kernel/tool reported I/O or medium errors during the probe.
+    MediaError,
+    /// f3probe exited non-zero without printing a usable diagnosis.
+    NoOutput,
+    /// Anything else (e.g. a pkexec/auth or environment problem).
+    Other,
+}
+
+/// Classify an f3probe failure from its captured stdout+stderr. Ordered so the
+/// most drive-specific signal wins over the more generic ones.
+fn classify_probe_failure(output: &[String]) -> ProbeFailureKind {
+    if output.iter().all(|l| l.trim().is_empty()) {
+        return ProbeFailureKind::NoOutput;
+    }
+    let joined = output.join("\n").to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|n| joined.contains(n));
+
+    if has(&["is damaged", "damaged", "bad news"]) {
+        // A definitive f3probe verdict wins over lower-level symptoms.
+        ProbeFailureKind::Damaged
+    } else if has(&[
+        "i/o error",
+        "input/output error",
+        "medium error",
+        "critical medium",
+        "read_all",
+        "errno",
+        "no data available",
+        "unrecovered read error",
+    ]) {
+        // Checked before assertion/abort: an assertion that mentions errno/EIO
+        // (e.g. `read_all: Assertion errno == EIO`) is really a media failure,
+        // which is the more actionable verdict (recover data, then replace).
+        ProbeFailureKind::MediaError
+    } else if has(&["assert", "aborted", "abort"]) {
+        ProbeFailureKind::Erratic
+    } else {
+        ProbeFailureKind::Other
+    }
+}
+
+/// Emit a plain-language explanation and verdict for an f3probe failure, and
+/// return a concise one-line reason for the operation summary. This is what
+/// turns a bare "exit code 101" into guidance the user can act on: whether the
+/// drive can be reused, whether to try to recover data, or whether to bin it.
+fn report_probe_failure(
+    ctx: &OpContext,
+    device_path: &str,
+    status: &ExitStatus,
+    output: &[String],
+) -> String {
+    let code = match status.code() {
+        Some(c) => format!("exit code {c}"),
+        None => "terminated by a signal".to_string(),
+    };
+    let kind = classify_probe_failure(output);
+
+    // Explanation + verdict per failure kind.
+    let concise = match kind {
+        ProbeFailureKind::Damaged => {
+            ctx.error(
+                "f3probe reports the drive is DAMAGED: it found blocks that cannot be \
+                 reliably read or written back.",
+            );
+            ctx.error(
+                "Verdict: do NOT trust this drive. Failing or counterfeit flash cannot be \
+                 repaired by reformatting - replace the drive.",
+            );
+            "drive is damaged - unreadable/unwritable blocks; replace it".to_string()
+        }
+        ProbeFailureKind::Erratic => {
+            ctx.error(
+                "f3probe aborted before reaching a verdict. This means the drive returned \
+                 impossible or inconsistent results - typically a drive that is dying, a bad \
+                 USB cable/port, or a sophisticated fake.",
+            );
+            ctx.warn(
+                "Verdict: retry once, ideally on a different USB port and cable (no hub). If it \
+                 aborts again, the drive is unreliable - replace it.",
+            );
+            "f3probe aborted - drive behaving erratically (likely failing or fake)".to_string()
+        }
+        ProbeFailureKind::MediaError => {
+            ctx.error(
+                "The drive reported I/O / medium errors while f3probe was reading or writing \
+                 it. The flash media itself is failing.",
+            );
+            ctx.warn(
+                "Verdict: the drive is failing. If you need the data, STOP and run the \
+                 read-only Scan (it never writes) to copy files off first, then replace the \
+                 drive. A rebuild cannot fix failing media.",
+            );
+            "media I/O error - the drive is failing".to_string()
+        }
+        ProbeFailureKind::NoOutput => {
+            ctx.warn(format!(
+                "f3probe exited ({code}) without printing a diagnosis. This usually means it \
+                 crashed immediately on a drive that is failing or that dropped off the USB \
+                 bus, or that the authentication prompt was dismissed.",
+            ));
+            format!("f3probe gave no diagnosis before exiting ({code})")
+        }
+        ProbeFailureKind::Other => {
+            ctx.warn(format!(
+                "f3probe could not complete its counterfeit-capacity check ({code}). The lines \
+                 above are its last output.",
+            ));
+            format!("f3probe failed ({code})")
+        }
+    };
+
+    // Actionable next steps, always shown so the user is never left stuck.
+    ctx.info("What you can do next:");
+    ctx.info(
+        "  - Reseat the drive in a different USB port (a direct port, not a hub) with a \
+         known-good cable, then retry the rebuild.",
+    );
+    ctx.info(format!(
+        "  - For f3's own detailed report, run in a terminal:  sudo f3probe --verbose \
+         --destructive {device_path}"
+    ));
+    ctx.info(
+        "  - To check whether your files are still readable (and to copy them off), run the \
+         read-only Scan - it never writes to the drive.",
+    );
+    ctx.info(
+        "  - The kernel-log investigation below may pinpoint the underlying hardware error.",
+    );
+
+    concise
 }
 
 /// Whether the block device reports itself read-only, via unprivileged
@@ -474,12 +617,18 @@ fn surface_test(ctx: &OpContext, device: &Device, full_patterns: bool) -> bool {
     ));
 
     let mut bad_count: Option<u64> = None;
-    let mut progress = crate::ops::badblocks::ProgressTracker::new();
+    let mut progress = crate::ops::badblocks::ProgressTracker::new(4096);
 
     let res = privileged::run_streaming("badblocks", &args, true, ctx.cancel_flag(), |line| {
-        if let Some((fraction, detail)) = progress.observe(line) {
-            // Map surface-test progress into the 0.15..0.55 band.
-            ctx.progress_detail(0.15 + fraction * 0.40, "Surface test", detail);
+        if let Some((fraction, detail, rate)) = progress.observe(line) {
+            // Map surface-test progress into the 0.15..0.55 band. The destructive
+            // test both writes and reads every block, so label the rate as R/W.
+            let rate_label = if rate.is_empty() {
+                String::new()
+            } else {
+                format!("R/W {rate}")
+            };
+            ctx.progress_rate(0.15 + fraction * 0.40, "Surface test", detail, rate_label);
         }
         if let Some(n) = crate::ops::badblocks::parse_bad_count(line) {
             bad_count = Some(n);
@@ -590,6 +739,9 @@ fn verify_filesystem(ctx: &OpContext, part: &str, cancel: &Arc<AtomicBool>) -> V
         cancel,
         |line| {
             w_output.push(line.to_string());
+            if let Some(r) = super::rate::parse_rate(line) {
+                ctx.progress_rate(0.85, "f3write", "Writing test data", format!("Write {r}"));
+            }
             ctx.info(line.to_string());
         },
     );
@@ -618,6 +770,9 @@ fn verify_filesystem(ctx: &OpContext, part: &str, cancel: &Arc<AtomicBool>) -> V
         cancel,
         |line| {
             r_output.push(line.to_string());
+            if let Some(r) = super::rate::parse_rate(line) {
+                ctx.progress_rate(0.92, "f3read", "Verifying test data", format!("Read {r}"));
+            }
             if line_reports_loss(line) {
                 corrupted = true;
                 ctx.warn(line.to_string());
@@ -816,6 +971,34 @@ mod tests {
             concise_reason(&ExitStatus::from_raw(3 << 8), &[]),
             "exit code 3"
         );
+    }
+
+    #[test]
+    fn classify_probe_failure_maps_output_to_verdict() {
+        let damaged = vec!["Bad news: The device `test' is damaged".to_string()];
+        assert_eq!(classify_probe_failure(&damaged), ProbeFailureKind::Damaged);
+
+        let erratic = vec![
+            "F3 probe 9.0".to_string(),
+            "f3probe: libprobe.c:342: assess_reset_effect: Assertion failed.".to_string(),
+            "Aborted".to_string(),
+        ];
+        assert_eq!(classify_probe_failure(&erratic), ProbeFailureKind::Erratic);
+
+        let media = vec![
+            "f3probe: libdevs.c:416: read_all: something".to_string(),
+            "errno ENODATA 61 No data available".to_string(),
+        ];
+        assert_eq!(classify_probe_failure(&media), ProbeFailureKind::MediaError);
+
+        assert_eq!(classify_probe_failure(&[]), ProbeFailureKind::NoOutput);
+        assert_eq!(
+            classify_probe_failure(&["   ".to_string(), "".to_string()]),
+            ProbeFailureKind::NoOutput
+        );
+
+        let other = vec!["some unrelated chatter".to_string()];
+        assert_eq!(classify_probe_failure(&other), ProbeFailureKind::Other);
     }
 
     #[test]

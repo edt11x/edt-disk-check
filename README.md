@@ -37,6 +37,12 @@ disk - including a mounted system disk, so you can integrity-check an internal
 drive too. (The write-based `badblocks -n` "non-destructive read-write" test is
 intentionally not offered, since it still writes to every block.)
 
+While reading or writing, a **live data rate** (e.g. `Read 28.4 MB/s`,
+`Write 14.5 MB/s`) is shown on the main page for every heavy pass - the block
+scan, the file-read pass, the destructive surface test, and f3write/f3read.
+The button that started the running test stays highlighted so it is always clear
+which operation is in progress.
+
 **Destructive rebuild (gated):** mirrors the manual workflow:
 1. Unmount every mounted partition.
 2. `f3probe --destructive --time-ops` - detects counterfeit/fake-capacity flash
@@ -155,6 +161,16 @@ and it carries a concise reason into the operation summary itself (for example
 node still exists and is not write-protected (`lsblk -ndo RO`), so the most
 common causes of an immediate failure are named precisely.
 
+For `f3probe` specifically, a failure is interpreted into a plain-language
+**verdict** so you know what to do with the drive: *damaged* (unreadable/
+unwritable blocks - replace it), a *media/I/O error* (the drive is failing - use
+the read-only scan to recover data first, then replace it), *erratic/aborted*
+(retry once on another USB port/cable, otherwise replace it), or no diagnosis at
+all. Every f3probe failure is followed by a short "What you can do next" list
+(reseat on a different port/cable, run `f3probe --verbose` yourself, use the
+read-only scan to check or copy off files), and the kernel-log investigation
+above then runs.
+
 ## Test
 
 ```bash
@@ -167,7 +183,8 @@ block devices), lsblk JSON
 parsing, `badblocks` output parsing and progress tracking, filesystem-label
 sanitization, partition-path construction, `f3read` data-loss detection,
 kernel-log diagnostic filtering, mountpoint parsing, filesystem enumeration,
-file-tree walking, and read-error (media vs. non-media) classification.
+file-tree walking, read-error (media vs. non-media) classification, `f3probe`
+failure classification, and throughput metering/formatting plus f3 rate parsing.
 
 ## Project layout
 
@@ -180,12 +197,13 @@ src/
   diagnostics.rs  kernel-log investigation on failure
   worker.rs       background op orchestration
   ops/
-    mod.rs        OpContext (log/progress/cancel/start-time)
-    badblocks.rs  shared badblocks parsing + progress tracker
+    mod.rs        OpContext (log/progress/rate/cancel/start-time)
+    badblocks.rs  shared badblocks parsing + progress/rate tracker
     mount.rs      shared udisks mount/unmount helpers
-    fileread.rs   scan pass 2: read every file via dd
+    rate.rs       throughput metering + f3 rate parsing/formatting
+    fileread.rs   scan pass 2: read every file in-process
     scan.rs       read-only scan (two passes)
-    rebuild.rs    destructive test + reformat pipeline (+ final fsck)
+    rebuild.rs    destructive test + reformat pipeline (+ fsck, f3probe verdicts)
 ui/app.slint      the entire UI
 packaging/        desktop entry, build-deb.sh, make-dist.sh
 install.sh        universal installer
