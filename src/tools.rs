@@ -141,7 +141,7 @@ pub const EXPECTED_TOOLS: &[ExpectedTool] = &[
         names: &["fsck.exfat"],
         any_of: false,
         role: ToolRole::Rebuild,
-        purpose: "read-only consistency check after exFAT rebuild",
+        purpose: "filesystem check / post-rebuild consistency (exFAT)",
         package: "exfatprogs",
     },
     ExpectedTool {
@@ -149,7 +149,7 @@ pub const EXPECTED_TOOLS: &[ExpectedTool] = &[
         names: &["fsck.vfat"],
         any_of: false,
         role: ToolRole::Rebuild,
-        purpose: "read-only consistency check after FAT32 rebuild",
+        purpose: "filesystem check / post-rebuild consistency (FAT32)",
         package: "dosfstools",
     },
     ExpectedTool {

@@ -131,6 +131,26 @@ Scanning is allowed on any enumerated disk (system/non-USB included).
   failures produce a warning but do not fail the drive. If the device has no
   mountable filesystem, pass 2 is skipped with a note and the block pass stands.
 
+### 4.2a Filesystem check (fsck)
+Unmounts the selected disk, then runs the appropriate filesystem checker on
+each data filesystem found by `lsblk` (`fileread::list_filesystems`).
+
+- **Eligibility:** `can_fsck() == !is_system` (and non-empty path). Refused on
+  system / OS-mounted disks (same `is_system` definition as S2: disks backing
+  `/`, `/boot`, `/boot/efi`, or with mounts at `/`, `/boot`, `/boot/efi`,
+  `/home`, `/var`, `/usr`, or `[SWAP]`). Non-USB disks are allowed (unlike
+  rebuild) because nothing is erased. Re-asserted inside `ops/fsck::run`.
+- **Unmount:** `mount::ensure_unmounted` before the check and again before each
+  partition's fsck (desktop remount races).
+- **Tool mapping** (`ops/fsck::fsck_command`): `exfat` → `fsck.exfat`;
+  `vfat`/`fat`/`fat32`/`msdos` → `fsck.vfat -a`; `ext2`/`ext3`/`ext4` →
+  `fsck.ext4 -f`; `ntfs` → `ntfsfix -b`; `xfs` → `xfs_repair -n` (check-only);
+  `btrfs` → `btrfs check`. Unsupported types are skipped with a warning.
+- **Privilege:** each fsck via `pkexec` through `OpContext::run_command`.
+- **Verdict:** success if every checked filesystem exits 0; non-zero fsck status
+  (errors found/repaired) fails the operation with guidance to re-run or inspect
+  the Log. No filesystems / all skipped → failure.
+
 ### 4.3 Destructive rebuild pipeline
 Only reachable after the 3-step confirmation. Re-asserts eligibility (S1) first.
 Each step is `pkexec`-elevated. Progress fractions in parentheses.
@@ -261,26 +281,31 @@ points at the reproducible `$` command above.
 
 Single window (`AppWindow`, defined in `ui/app.slint`).
 
-- **Header:** title (`app-title`, e.g. `USB Disk Checker 0.2.0` — semver from
+- **Window:** preferred ~1000×800 (min ~820×560); compact padding/spacing so a
+  laptop display does not need full-screen height. The Log remains scrollable.
+- **Header:** title (`app-title`, e.g. `USB Disk Checker 0.3.1` — semver from
   `Cargo.toml`, bumped when adding features; also drives the window chrome via
   `title: root.app-title`), "Refresh" button, a prominent `GranularProgress` bar
   (fraction + caption `"<phase> - <detail>"`, e.g. block or file counts), and a
   live throughput label below it (`rate`, e.g. `Read 28.4 MB/s`).
 - **Left panel:** device list. Each `DeviceRow` shows path, name, size, model,
   transport, and badges. Every disk is selectable (all are scannable). Disks
-  that cannot be rebuilt (system/non-USB) show a `block_reason` note; the
-  rebuild controls are disabled while those are selected.
+  that cannot be rebuilt (system/non-USB) show a `block_reason` note; disks that
+  cannot be fsck'd (system) show `fsck-block-reason`.
 - **Right panel:**
   - "Read-only scan" group: description + "Scan for errors (read-only)" button →
     `scan(index)`. While the scan runs the button stays highlighted (accent,
     `primary`) and reads "Scanning… (running)"; re-clicks are ignored while busy.
+  - "Filesystem check" group: description + "Check filesystem (fsck)" button →
+    `fsck(index)`. Enabled only when `can-fsck`. While running: highlighted and
+    labelled "Checking… (running)".
   - "Destructive rebuild" group: filesystem ComboBox (exFAT/FAT32), label
     `LineEdit`, "Run full badblocks surface test" checkbox, "Four patterns"
     checkbox (enabled only when surface test is on), and "Destructive rebuild…"
     button that opens the confirmation overlay. While a rebuild runs this button
     stays highlighted and reads "Rebuilding… (running)"; re-clicks are ignored so
     the confirm dialog cannot reopen. Which button lights up is driven by the
-    `running-op` property (0 none, 1 scan, 2 rebuild).
+    `running-op` property (0 none, 1 scan, 2 fsck, 3 rebuild).
   - "Operation" group: current phase/summary text + "Cancel" button (enabled
     while busy).
 - **Log:** scrollable high-contrast panel (`log-frame` + `ScrollView`, fixed
@@ -293,7 +318,7 @@ Single window (`AppWindow`, defined in `ui/app.slint`).
   confirm → fires `rebuild(index, fat32, label, surface, full_patterns)`. A
   modal scrim swallows background clicks.
 
-Callbacks (Rust ↔ Slint): `refresh()`, `scan(int index)`,
+Callbacks (Rust ↔ Slint): `refresh()`, `scan(int index)`, `fsck(int index)`,
 `rebuild(int index, bool fat32, string label, bool surface, bool full_patterns)`,
 `cancel-op()`. Key properties: `app-title`, `busy`, `running-op`, `progress`, `phase`,
 `progress-caption`, `rate`, `status-summary`, `selected-index`, `devices`,
@@ -305,8 +330,9 @@ Callbacks (Rust ↔ Slint): `refresh()`, `scan(int index)`,
 ## 6. Data model (`src/model.rs`)
 
 - `Device { path, name, size, model, vendor, tran, mounted_partitions, safety }`
-  with `can_scan()` (any disk), `can_rebuild()` (USB, non-system), and
-  `rebuild_block_reason()`.
+  with `can_scan()` (any disk), `can_fsck()` (non-system), `can_rebuild()` (USB,
+  non-system), `fsck_block_reason()`, and `rebuild_block_reason()`.
+- `OpKind::{ Scan, Fsck, Rebuild(RebuildOptions) }`.
 - `MountedPartition { path, mountpoint }`.
 - `SafetyClass { is_usb, is_system, is_mounted }`.
 - `OpKind::Scan | OpKind::Rebuild(RebuildOptions)`.
@@ -360,16 +386,17 @@ regression test `ui_tests::ui_log_panel_shows_entries_on_screen_and_is_scrollabl
   the same file; tests must be deterministic and free of real device I/O.
 - The safety invariant (S1/S2) is asserted against the host's real block devices
   in `lsblk.rs` tests: no system/non-USB disk is ever eligible.
-- Current suite: **65 tests** covering safety, lsblk JSON parsing, badblocks
-  parsing/progress and error-breakdown parsing, filesystem-label sanitization,
-  partition-path building, f3read loss detection, tool-failure concise-reason
-  distillation (incl. last-line fallback), f3probe failure classification,
-  throughput metering/formatting and f3 rate parsing, filesystem enumeration,
-  file-tree walking, read-error classification, mountpoint parsing, scan preview,
-  diagnostics filtering + recent-context, pkexec exit-code hints, output
-  sanitization, version/build-date identity, tool path resolution + startup
-  inventory alerts, and the UI suite (title, startup Log, controls, missing-tools
-  banner, Log-panel visibility/scrollability).
+- Current suite: **68 tests** covering safety (incl. `can_fsck`), lsblk JSON
+  parsing, badblocks parsing/progress and error-breakdown parsing,
+  filesystem-label sanitization, partition-path building, f3read loss detection,
+  tool-failure concise-reason distillation (incl. last-line fallback), f3probe
+  failure classification, throughput metering/formatting and f3 rate parsing,
+  filesystem enumeration, file-tree walking, read-error classification,
+  mountpoint parsing, scan preview, diagnostics filtering + recent-context,
+  pkexec exit-code hints, output sanitization, version/build-date identity, tool
+  path resolution + startup inventory alerts, fsck command mapping, and the UI
+  suite (title, startup Log, scan/fsck/rebuild controls, missing-tools banner,
+  Log-panel visibility/scrollability).
 - Quality gates (all must pass): `cargo test`, `cargo fmt --check`,
   `cargo clippy --all-targets` (warning-free), `shellcheck install.sh
   packaging/*.sh`.

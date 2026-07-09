@@ -38,6 +38,7 @@ main.rs  --- spawns --->  worker thread (worker.rs)
 | `ops/mount.rs` | Shared udisks mount/unmount helpers (`parse_mountpoint`, `current_mountpoint`, `mount` ro/rw, `unmount`); reused by scan pass 2 and rebuild verify. |
 | `ops/rate.rs` | Throughput metering (`RateMeter`, smoothed EMA over cumulative-byte samples), `format_rate`, and `parse_rate` (lifts f3write/f3read's own speed from output). |
 | `ops/fileread.rs` | Scan pass 2: enumerate filesystems (lsblk JSON), mount read-only, walk the tree, read every file in-process (metering throughput), classify media vs. non-media read errors. |
+| `ops/fsck.rs` | Standalone filesystem check: unmount then run mapped fsck per data filesystem; refused on system disks. |
 | `ops/scan.rs` | Two-pass read-only scan: pass 1 `badblocks -sv` (0-0.5 progress), pass 2 file-read (0.5-1.0); combines both into one verdict. |
 | `ops/rebuild.rs` | Destructive pipeline: live `ensure_unmounted` before every write, f3probe (+ failure verdict classification), optional surface test, wipefs, parted, mkfs, f3write/f3read verify, final read-only `fsck`; `fail()` always logs to the Log. |
 | `worker.rs` | Runs the chosen op on a thread; triggers diagnostics on failure. |
@@ -47,10 +48,12 @@ main.rs  --- spawns --->  worker thread (worker.rs)
 
 - **Safety gate (per-operation):** the *destructive rebuild* is restricted to
   `can_rebuild() == is_usb && !is_system` (enforced in the UI and re-asserted in
-  `rebuild::run`). The *read-only scan* is allowed on any disk (`can_scan()`)
-  since it never writes, so a user can integrity-check an internal or system
-  disk. System-disk detection follows LVM/LUKS chains, so encrypted-root laptops
-  are still protected from the destructive path.
+  `rebuild::run`). The *filesystem check* is restricted to
+  `can_fsck() == !is_system` (may repair metadata; non-USB allowed). The
+  *read-only scan* is allowed on any disk (`can_scan()`) since it never writes,
+  so a user can integrity-check an internal or system disk. System-disk
+  detection follows LVM/LUKS chains, so encrypted-root laptops are still
+  protected from fsck and the destructive path.
 - **Privilege model:** the GUI stays unprivileged; each privileged action runs
   through `pkexec` (per-operation polkit prompt). Chosen over a single root
   helper for simplicity and least privilege.

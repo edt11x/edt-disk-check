@@ -38,6 +38,8 @@ Ordered roughly by value. See `PLAN.md` for context.
 - [x] Desktop `.deb` launch finds `/usr/sbin/badblocks` (absolute-path resolution
       + admin PATH + desktop Exec PATH); startup tool inventory banners missing
       tools. Re-verify after installing 0.2.2+ on a clean desktop session.
+- [ ] End-to-end filesystem check on a real USB stick: confirm unmount + mapped
+      fsck, system-disk button disabled, and Log trail for each partition.
 - [ ] Confirm a rebuild with the desktop auto-mounting the stick between steps
       still unmounts before each write (no more "is mounted" surface-test abort
       from a stale one-shot unmount).

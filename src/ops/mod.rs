@@ -4,6 +4,7 @@
 
 pub mod badblocks;
 pub mod fileread;
+pub mod fsck;
 pub mod mount;
 pub mod rate;
 pub mod rebuild;

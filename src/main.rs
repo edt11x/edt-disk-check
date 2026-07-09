@@ -87,6 +87,17 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // Filesystem-check callback.
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let log_model = log_model.clone();
+        ui.on_fsck(move |index| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            start_operation(&ui, &state, &log_model, index, OpKind::Fsck);
+        });
+    }
+
     // Rebuild callback.
     {
         let ui_weak = ui.as_weak();
@@ -202,10 +213,12 @@ fn to_row(d: &Device) -> DeviceRow {
         model: d.display_model().into(),
         tran: d.display_tran().into(),
         eligible: d.can_scan(),
+        can_fsck: d.can_fsck(),
         can_rebuild: d.can_rebuild(),
         is_system: d.safety.is_system,
         is_usb: d.safety.is_usb,
         is_mounted: d.safety.is_mounted,
+        fsck_block_reason: d.fsck_block_reason().unwrap_or_default().into(),
         block_reason: d.rebuild_block_reason().unwrap_or_default().into(),
     }
 }
@@ -225,9 +238,11 @@ fn start_operation(
         }
         let d = st.devices[index as usize].clone();
         // Op-specific guard (defensive; the UI should already prevent this):
-        // scanning is allowed on any disk, rebuilding only on USB/non-system.
+        // scanning is allowed on any disk; fsck refuses system/OS disks;
+        // rebuilding only on USB/non-system.
         let allowed = match op {
             OpKind::Scan => d.can_scan(),
+            OpKind::Fsck => d.can_fsck(),
             OpKind::Rebuild(_) => d.can_rebuild(),
         };
         if !allowed {
@@ -240,10 +255,11 @@ fn start_operation(
         return; // one op at a time.
     }
 
-    // Which button to keep highlighted while the op runs: 1 scan, 2 rebuild.
+    // Which button to keep highlighted while the op runs: 1 scan, 2 fsck, 3 rebuild.
     let running_op = match &op {
         OpKind::Scan => 1,
-        OpKind::Rebuild(_) => 2,
+        OpKind::Fsck => 2,
+        OpKind::Rebuild(_) => 3,
     };
 
     log_model.set_vec(Vec::new());

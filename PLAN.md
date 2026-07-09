@@ -42,30 +42,36 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
   mirrors to stderr (`[edt-disk-check] …`) for terminal diagnosis.
   Surface-test and f3probe failures still get targeted verdicts and next steps;
   kernel-log diagnostics print the manual `journalctl`/`dmesg` command.
-- Version identity (0.2.2): `src/version.rs` + `build.rs` stamp `EDT_BUILD_DATE`;
+- Version identity (0.3.1): `src/version.rs` + `build.rs` stamp `EDT_BUILD_DATE`;
   window/header title is `USB Disk Checker <semver>` via `app-title`; first Log
   line announces start + version + build date. Bump Cargo.toml minor/patch when
   adding user-visible features.
+- Filesystem check op (`OpKind::Fsck`, `ops/fsck.rs`): UI GroupBox between scan
+  and rebuild; unmounts then runs mapped fsck per data filesystem; refused on
+  system/OS disks (`can_fsck`); shared `mount::ensure_unmounted` with rebuild.
+- Compact UI layout (preferred ~800px tall): shorter action blurbs, tighter
+  GroupBox/device-row spacing, smaller Log mins — fits a laptop without
+  full-screen height.
 - Startup tool inventory (`tools::EXPECTED_TOOLS` / `check_expected_tools`):
   missing binaries produce a top banner + Log WARN with `apt install` hints;
   absolute-path resolution + admin PATH so `/usr/sbin/badblocks` is found from
   desktop launches. `.deb`/`install.sh` now depend on `e2fsprogs`.
-- UI unit-test suite in `src/ui_tests.rs` (title, startup Log, primary controls,
-  Log geometry/scroll/levels, missing-tools banner) using `i-slint-backend-testing`.
+- UI unit-test suite in `src/ui_tests.rs` (title, startup Log, primary controls
+  incl. fsck, Log geometry/scroll/levels, missing-tools banner) using
+  `i-slint-backend-testing`.
 - Warn/block-reason UI text darkened to `#ef6c00`.
-- Shared udisks mount/unmount helper (`ops/mount.rs`), reused by scan + rebuild.
+- Shared mount/unmount helper (`ops/mount.rs`), reused by scan, fsck, and rebuild.
 - Single self-contained release binary (LTO + strip).
 - Installers: `packaging/build-deb.sh`, `install.sh`, `packaging/make-dist.sh`.
 - Shared `badblocks` parsing extracted to `ops/badblocks.rs`; throughput metering
   in `ops/rate.rs`.
-- 65 unit/UI tests (safety invariant, JSON parsing, badblocks parsing +
-  error-breakdown, label sanitization, partition paths, f3read loss detection,
-  tool-failure concise reason incl. last-line fallback, f3probe failure
-  classification, rate metering/formatting + f3 rate parsing, diagnostics
-  filtering, mountpoint parsing, filesystem enumeration, file walking,
-  read-error class, version/build-date identity, tool path resolution + startup
-  inventory, UI title/startup Log/missing-tools banner, Log-panel
-  visibility/scrollability, and primary control labels).
+- 68 unit/UI tests (safety invariant incl. can_fsck, JSON parsing, badblocks
+  parsing + error-breakdown, label sanitization, partition paths, f3read loss
+  detection, tool-failure concise reason, f3probe failure classification, rate
+  metering, diagnostics filtering, mountpoint parsing, filesystem enumeration,
+  file walking, read-error class, version/build-date identity, tool path
+  resolution + startup inventory, fsck command mapping, UI title/startup
+  Log/fsck button/missing-tools banner, Log-panel visibility/scrollability).
 - Reusable Cursor workflows: `build-and-install-workflow`, `commit-workflow`
   (skills under `.cursor/skills/` + commands under `.cursor/commands/`).
 - Real USB stick exercised: read-only scan of an empty exFAT stick completed

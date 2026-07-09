@@ -307,7 +307,7 @@ fn walk_files(root: &Path) -> Vec<PathBuf> {
 }
 
 /// Enumerate mountable filesystems on `device_path` via `lsblk --json`.
-fn list_filesystems(device_path: &str) -> Vec<FsEntry> {
+pub fn list_filesystems(device_path: &str) -> Vec<FsEntry> {
     let output = Command::new("lsblk")
         .args(["--json", "-o", "PATH,TYPE,FSTYPE", device_path])
         .output();

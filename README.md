@@ -37,6 +37,11 @@ disk - including a mounted system disk, so you can integrity-check an internal
 drive too. (The write-based `badblocks -n` "non-destructive read-write" test is
 intentionally not offered, since it still writes to every block.)
 
+**Filesystem check:** unmounts the selected drive, then runs the appropriate
+`fsck` on each data filesystem (may repair metadata). Refused on **system /
+OS-mounted** disks. Non-USB disks are allowed when they are not part of the
+running system.
+
 While reading or writing, a **live data rate** (e.g. `Read 28.4 MB/s`,
 `Write 14.5 MB/s`) is shown on the main page for every heavy pass - the block
 scan, the file-read pass, the destructive surface test, and f3write/f3read.
@@ -228,6 +233,7 @@ src/
     mount.rs      shared udisks mount/unmount helpers
     rate.rs       throughput metering + f3 rate parsing/formatting
     fileread.rs   scan pass 2: read every file in-process
+    fsck.rs       unmount + filesystem check (mapped fsck tools)
     scan.rs       read-only scan (two passes)
     rebuild.rs    destructive test + reformat pipeline (+ fsck, f3probe verdicts)
 ui/app.slint      the entire UI

@@ -226,13 +226,15 @@ mod tests {
         let devices = enumerate().expect("enumerate should succeed on a Linux host");
         for d in &devices {
             eprintln!(
-                "{} usb={} system={} mounted={} can_scan={} can_rebuild={} -> {:?}",
+                "{} usb={} system={} mounted={} can_scan={} can_fsck={} can_rebuild={} -> {:?} / {:?}",
                 d.path,
                 d.safety.is_usb,
                 d.safety.is_system,
                 d.safety.is_mounted,
                 d.can_scan(),
+                d.can_fsck(),
                 d.can_rebuild(),
+                d.fsck_block_reason(),
                 d.rebuild_block_reason()
             );
             // Every real disk is scannable (read-only is always safe).
@@ -241,6 +243,18 @@ mod tests {
                 assert!(
                     !d.can_rebuild(),
                     "system disk {} must not be rebuildable",
+                    d.path
+                );
+                assert!(
+                    !d.can_fsck(),
+                    "system disk {} must not be fsck-eligible",
+                    d.path
+                );
+                assert!(d.fsck_block_reason().is_some());
+            } else {
+                assert!(
+                    d.can_fsck(),
+                    "non-system disk {} should allow filesystem check",
                     d.path
                 );
             }

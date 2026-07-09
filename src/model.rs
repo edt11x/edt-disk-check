@@ -39,6 +39,13 @@ impl Device {
         self.safety.is_usb && !self.safety.is_system
     }
 
+    /// Filesystem check unmounts and may repair metadata, so it is refused on
+    /// system / OS-mounted disks. Non-USB disks are allowed (unlike rebuild)
+    /// because nothing is erased.
+    pub fn can_fsck(&self) -> bool {
+        !self.path.is_empty() && !self.safety.is_system
+    }
+
     /// A concise reason the *destructive rebuild* is refused for this device, or
     /// `None` when the rebuild is allowed. The read-only scan is always allowed.
     pub fn rebuild_block_reason(&self) -> Option<String> {
@@ -52,6 +59,18 @@ impl Device {
                 "Not a USB device (transport: {}) - destructive rebuild refused (read-only scan still allowed)",
                 self.display_tran()
             ))
+        } else {
+            None
+        }
+    }
+
+    /// Why the filesystem check is refused, or `None` when it is allowed.
+    pub fn fsck_block_reason(&self) -> Option<String> {
+        if self.safety.is_system {
+            Some(
+                "System / OS-mounted disk - filesystem check refused (could damage the running system)"
+                    .to_string(),
+            )
         } else {
             None
         }
@@ -97,6 +116,8 @@ pub struct SafetyClass {
 pub enum OpKind {
     /// Strictly read-only block scan (no writes).
     Scan,
+    /// Unmount + run the appropriate fsck on each data filesystem (may repair).
+    Fsck,
     /// Destructive test + reformat to a fresh filesystem.
     Rebuild(RebuildOptions),
 }

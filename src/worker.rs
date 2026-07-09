@@ -44,6 +44,7 @@ pub fn start(device: Device, op: OpKind, tx: Sender<Update>) -> RunningOp {
         let ctx = OpContext::new(tx, ctx_cancel);
         let outcome = match &op {
             OpKind::Scan => ops::scan::run(&ctx, &device),
+            OpKind::Fsck => ops::fsck::run(&ctx, &device),
             OpKind::Rebuild(opts) => ops::rebuild::run(&ctx, &device, opts),
         };
         // On a genuine failure (not a user cancellation), search the kernel log

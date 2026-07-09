@@ -11,11 +11,15 @@ export struct DeviceRow {
     tran: string,
     // Scannable (read-only) - true for every enumerated disk.
     eligible: bool,
+    // Allowed to run filesystem check (non-system disks).
+    can-fsck: bool,
     // Allowed to be destructively rebuilt (USB, non-system) only.
     can-rebuild: bool,
     is-system: bool,
     is-usb: bool,
     is-mounted: bool,
+    // Why the filesystem check is refused (empty when allowed).
+    fsck-block-reason: string,
     // Why the destructive rebuild is refused (empty when it is allowed).
     block-reason: string,
 }
@@ -50,7 +54,7 @@ component GranularProgress inherits Rectangle {
     in property <float> fraction;
     in property <string> caption;
     in property <bool> active;
-    height: 30px;
+    height: 24px;
     border-radius: 6px;
     background: #232323;
     border-width: 1px;
@@ -95,9 +99,9 @@ export component AppWindow inherits Window {
     in property <string> app-title: "USB Disk Checker";
     title: root.app-title;
     preferred-width: 1000px;
-    preferred-height: 900px;
+    preferred-height: 800px;
     min-width: 820px;
-    min-height: 600px;
+    min-height: 560px;
 
     // --- state from Rust ---
     in property <[DeviceRow]> devices;
@@ -112,8 +116,7 @@ export component AppWindow inherits Window {
     in property <string> status-summary;
     // Live throughput label, e.g. "Read 28.4 MB/s" / "Write 14.5 MB/s".
     in property <string> rate;
-    // Which operation is currently running: 0 none, 1 scan, 2 rebuild. Used to
-    // keep the button that launched the running op highlighted.
+    // Which operation is currently running: 0 none, 1 scan, 2 fsck, 3 rebuild.
     in property <int> running-op: 0;
     // Non-empty when startup tool inventory found missing binaries; shown as a
     // banner so the user installs packages before a scan/rebuild fails.
@@ -123,6 +126,7 @@ export component AppWindow inherits Window {
     // --- callbacks to Rust ---
     callback refresh();
     callback scan(int /*index*/);
+    callback fsck(int /*index*/);
     callback rebuild(int /*index*/, bool /*fat32*/, string /*label*/, bool /*surface*/, bool /*full-patterns*/);
     callback cancel-op();
 
@@ -145,7 +149,12 @@ export component AppWindow inherits Window {
         root.selected-index >= 0 && root.selected-index < root.devices.length
     }
 
-    VerticalBox {
+    // Compact outer layout: less padding/spacing than default VerticalBox so the
+    // window fits a typical laptop display without needing full-screen height.
+    VerticalLayout {
+        padding: 6px;
+        spacing: 6px;
+
         // Startup tool-inventory alert (hidden when every expected tool is found).
         if root.missing-tools-banner != "": Rectangle {
             background: #fff3e0;
@@ -154,12 +163,12 @@ export component AppWindow inherits Window {
             border-radius: 6px;
             vertical-stretch: 0;
             HorizontalLayout {
-                padding: 10px;
-                spacing: 8px;
+                padding: 6px;
+                spacing: 6px;
                 Text {
                     text: root.missing-tools-banner;
                     color: #bf360c;
-                    font-size: 13px;
+                    font-size: 12px;
                     font-weight: 700;
                     wrap: word-wrap;
                     horizontal-stretch: 1;
@@ -172,13 +181,14 @@ export component AppWindow inherits Window {
         // Header: title + Refresh on the left (over the device list column),
         // and the progress bar on the right (aligned with the "Selected device"
         // column below it).
-        HorizontalBox {
+        HorizontalLayout {
+            spacing: 8px;
             HorizontalLayout {
                 horizontal-stretch: 1;
-                spacing: 12px;
+                spacing: 10px;
                 Text {
                     text: root.app-title;
-                    font-size: 22px;
+                    font-size: 18px;
                     font-weight: 700;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
@@ -195,7 +205,7 @@ export component AppWindow inherits Window {
                 width: 420px;
                 horizontal-stretch: 0;
                 alignment: center;
-                spacing: 4px;
+                spacing: 2px;
                 GranularProgress {
                     fraction: root.busy ? root.progress : (root.status-summary != "" ? 1.0 : 0.0);
                     active: root.busy;
@@ -206,23 +216,24 @@ export component AppWindow inherits Window {
                     text: root.rate != "" ? root.rate : "";
                     visible: root.rate != "";
                     color: #4fd08a;
-                    font-size: 15px;
+                    font-size: 13px;
                     font-weight: 700;
                     horizontal-alignment: center;
                 }
             }
         }
 
-        HorizontalBox {
+        HorizontalLayout {
+            spacing: 8px;
             // Device list
             GroupBox {
                 title: "Detected disks";
                 horizontal-stretch: 1;
                 ListView {
                     for device[idx] in root.devices: Rectangle {
-                        height: 62px;
+                        height: 48px;
                         background: idx == root.selected-index ? #2d5a88 : (touch.has-hover && device.eligible ? #3a3a3a : transparent);
-                        border-radius: 6px;
+                        border-radius: 4px;
                         opacity: device.eligible ? 1.0 : 0.5;
 
                         touch := TouchArea {
@@ -231,14 +242,14 @@ export component AppWindow inherits Window {
                         }
 
                         VerticalLayout {
-                            padding: 8px;
-                            spacing: 3px;
+                            padding: 4px;
+                            spacing: 1px;
                             HorizontalLayout {
-                                spacing: 8px;
+                                spacing: 6px;
                                 Text {
                                     text: device.path + "  -  " + device.size;
                                     font-weight: 700;
-                                    font-size: 14px;
+                                    font-size: 13px;
                                     horizontal-stretch: 1;
                                 }
                                 if device.is-usb: Badge { text: "USB"; bg: #2e7d32; }
@@ -247,14 +258,15 @@ export component AppWindow inherits Window {
                             }
                             Text {
                                 text: device.model + " (" + device.tran + ")";
-                                font-size: 12px;
+                                font-size: 11px;
                                 color: #dcdcdc;
                                 overflow: elide;
                             }
                             if !device.can-rebuild: Text {
                                 text: device.block-reason;
-                                font-size: 11px;
+                                font-size: 10px;
                                 color: #ef6c00;
+                                overflow: elide;
                             }
                         }
                     }
@@ -262,22 +274,25 @@ export component AppWindow inherits Window {
             }
 
             // Right panel
-            VerticalBox {
+            VerticalLayout {
                 width: 420px;
                 horizontal-stretch: 0;
+                spacing: 4px;
 
                 GroupBox {
                     title: "Selected device";
                     VerticalLayout {
-                        spacing: 4px;
+                        spacing: 2px;
                         Text {
                             text: root.has-selection() ? root.selected().path : "No device selected";
                             font-weight: 700;
+                            font-size: 13px;
                         }
                         Text {
                             text: root.has-selection() ? (root.selected().model + " - " + root.selected().size) : "Select a disk from the list.";
                             color: Palette.foreground;
-                            wrap: word-wrap;
+                            font-size: 12px;
+                            overflow: elide;
                         }
                     }
                 }
@@ -285,10 +300,10 @@ export component AppWindow inherits Window {
                 GroupBox {
                     title: "Read-only scan";
                     VerticalLayout {
-                        spacing: 8px;
+                        spacing: 4px;
                         Text {
-                            text: "Two passes, both read-only: (1) reads every block with badblocks, then (2) reads every file on the disk end to end. No writes are ever made, so a failing drive stays intact and its data remains recoverable. Safe on any disk, including a mounted system disk.";
-                            font-size: 12px;
+                            text: "Block + file read passes. No writes. Safe on any disk.";
+                            font-size: 11px;
                             color: Palette.foreground;
                             wrap: word-wrap;
                         }
@@ -309,32 +324,61 @@ export component AppWindow inherits Window {
                 }
 
                 GroupBox {
+                    title: "Filesystem check";
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: "Unmount, then fsck each filesystem (may repair). Not for system disks.";
+                            font-size: 11px;
+                            color: Palette.foreground;
+                            wrap: word-wrap;
+                        }
+                        if root.has-selection() && !root.selected().can-fsck: Text {
+                            text: root.selected().fsck-block-reason;
+                            font-size: 11px;
+                            color: #ef6c00;
+                            wrap: word-wrap;
+                        }
+                        Button {
+                            text: root.running-op == 2 ? "Checking... (running)" : "Check filesystem (fsck)";
+                            primary: root.running-op == 2;
+                            enabled: root.has-selection() && root.selected().can-fsck && (!root.busy || root.running-op == 2);
+                            clicked => {
+                                if (!root.busy) {
+                                    root.fsck(root.selected-index);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                GroupBox {
                     title: "Destructive rebuild";
                     VerticalLayout {
-                        spacing: 8px;
+                        spacing: 4px;
                         Text {
-                            text: "ERASES the drive, tests it, and rebuilds a clean filesystem. USB, non-system disks only.";
-                            font-size: 12px;
+                            text: "ERASES the drive and rebuilds exFAT/FAT32. USB, non-system only.";
+                            font-size: 11px;
                             color: #ff8a80;
                             wrap: word-wrap;
                         }
                         if root.has-selection() && !root.selected().can-rebuild: Text {
                             text: root.selected().block-reason;
-                            font-size: 12px;
+                            font-size: 11px;
                             color: #ef6c00;
                             wrap: word-wrap;
                         }
                         HorizontalLayout {
-                            spacing: 8px;
-                            Text { text: "Filesystem:"; vertical-alignment: center; }
+                            spacing: 6px;
+                            Text { text: "Filesystem:"; vertical-alignment: center; font-size: 12px; }
                             ComboBox {
                                 model: ["exFAT (recommended)", "FAT32"];
                                 current-index <=> root.fs-index;
                             }
                         }
                         HorizontalLayout {
-                            spacing: 8px;
-                            Text { text: "Label:"; vertical-alignment: center; }
+                            spacing: 6px;
+                            Text { text: "Label:"; vertical-alignment: center; font-size: 12px; }
                             LineEdit {
                                 text <=> root.rebuild-label;
                                 horizontal-stretch: 1;
@@ -350,12 +394,12 @@ export component AppWindow inherits Window {
                             checked <=> root.surface-full;
                         }
                         Button {
-                            text: root.running-op == 2 ? "Rebuilding... (running)" : "Destructive rebuild...";
+                            text: root.running-op == 3 ? "Rebuilding... (running)" : "Destructive rebuild...";
                             // Stay highlighted (accent) while this rebuild runs;
                             // kept enabled so it renders lit, but re-clicks are
                             // ignored while busy so the confirm dialog can't reopen.
-                            primary: root.running-op == 2;
-                            enabled: root.has-selection() && root.selected().can-rebuild && (!root.busy || root.running-op == 2);
+                            primary: root.running-op == 3;
+                            enabled: root.has-selection() && root.selected().can-rebuild && (!root.busy || root.running-op == 3);
                             clicked => {
                                 if (!root.busy) {
                                     root.ack-data = false;
@@ -371,10 +415,11 @@ export component AppWindow inherits Window {
                 GroupBox {
                     title: "Operation";
                     VerticalLayout {
-                        spacing: 8px;
+                        spacing: 4px;
                         Text {
                             text: root.busy ? root.phase : (root.status-summary != "" ? root.status-summary : "No operation running.");
-                            wrap: word-wrap;
+                            font-size: 12px;
+                            overflow: elide;
                         }
                         Button {
                             text: "Cancel";
@@ -397,14 +442,14 @@ export component AppWindow inherits Window {
         GroupBox {
             title: "Log";
             vertical-stretch: 1;
-            min-height: 280px;
+            min-height: 140px;
             log-frame := Rectangle {
                 background: #ffffff;
                 border-width: 1px;
                 border-color: #333333;
                 border-radius: 4px;
                 clip: true;
-                min-height: 240px;
+                min-height: 120px;
                 vertical-stretch: 1;
 
                 log-scroll := ScrollView {
@@ -413,17 +458,17 @@ export component AppWindow inherits Window {
                     viewport-width: self.visible-width;
 
                     log-list := VerticalLayout {
-                        padding: 8px;
-                        spacing: 2px;
+                        padding: 4px;
+                        spacing: 1px;
                         alignment: start;
                         width: 100%;
 
                         if root.log-entries.length == 0: Text {
-                            height: 48px;
+                            height: 36px;
                             width: 100%;
-                            text: "Operation history will appear here.\nEach step logs its name, the exact command, tool output, and the return code.";
+                            text: "Operation history appears here (step, command, output, return code).";
                             font-family: "monospace";
-                            font-size: 13px;
+                            font-size: 12px;
                             font-weight: 600;
                             color: #222222;
                             wrap: word-wrap;
@@ -433,11 +478,11 @@ export component AppWindow inherits Window {
 
                         for entry[idx] in root.log-entries: Text {
                             // Fixed height - never derive from wrap.
-                            height: 20px;
+                            height: 18px;
                             width: parent.width;
                             text: entry.text;
                             font-family: "monospace";
-                            font-size: 13px;
+                            font-size: 12px;
                             font-weight: 600;
                             overflow: elide;
                             // Dark ink on the forced white panel - readable on any theme.
