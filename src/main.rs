@@ -5,6 +5,7 @@ mod lsblk;
 mod model;
 mod ops;
 mod privileged;
+mod tools;
 mod version;
 mod worker;
 
@@ -40,6 +41,11 @@ impl AppState {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // Desktop .desktop launches often omit /usr/sbin from PATH; badblocks and
+    // friends live there on Debian/Ubuntu. Enrich PATH and resolve tools to
+    // absolute paths before pkexec (see tools.rs).
+    tools::ensure_admin_path();
+
     let ui = AppWindow::new()?;
     let state = Rc::new(RefCell::new(AppState::new()));
 
@@ -52,6 +58,9 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // Announce start + version + build date as the first Log line (and stderr).
     push_startup_log(&log_model);
+
+    // Inventory every tool we may invoke; alert in Log + banner if any are missing.
+    report_missing_tools(&ui, &log_model);
 
     // Initial enumeration.
     refresh_devices(&ui, &state);
@@ -128,6 +137,36 @@ fn push_startup_log(log_model: &Rc<VecModel<LogEntry>>) {
         text: SharedString::from(msg),
         level: 0,
     });
+}
+
+/// Probe for every tool the app can call; warn in the Log and set the banner.
+fn report_missing_tools(ui: &AppWindow, log_model: &Rc<VecModel<LogEntry>>) {
+    let report = tools::check_expected_tools();
+    if report.ok() {
+        let msg = format!(
+            "Tool check OK — all {} expected tools found.",
+            tools::EXPECTED_TOOLS.len()
+        );
+        eprintln!("[edt-disk-check] INFO {msg}");
+        log_model.push(LogEntry {
+            text: SharedString::from(msg),
+            level: 3,
+        });
+        ui.set_missing_tools_banner(SharedString::new());
+        return;
+    }
+
+    let banner = report.banner_text();
+    eprintln!("[edt-disk-check] WARN {banner}");
+    ui.set_missing_tools_banner(SharedString::from(banner));
+
+    for line in report.alert_text().lines() {
+        eprintln!("[edt-disk-check] WARN {line}");
+        log_model.push(LogEntry {
+            text: SharedString::from(line),
+            level: 1,
+        });
+    }
 }
 
 /// Re-enumerate disks and rebuild the UI device model.

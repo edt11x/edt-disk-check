@@ -26,9 +26,10 @@ main.rs  --- spawns --->  worker thread (worker.rs)
 
 | Module | Responsibility |
 |--------|----------------|
-| `main.rs` | Slint event loop; wires UI callbacks to the worker; drains `Update`s on a 100 ms timer and reflects them into UI properties/models; sets `app-title` and pushes the startup Log line. |
+| `main.rs` | Slint event loop; wires UI callbacks to the worker; drains `Update`s on a 100 ms timer and reflects them into UI properties/models; sets `app-title`, pushes the startup Log line, and runs the tool inventory. |
 | `version.rs` | Semver (`CARGO_PKG_VERSION`) + build date (`EDT_BUILD_DATE`); `window_title()` / `startup_log_message()`. |
-| `ui_tests.rs` | UI unit/regression tests (title, startup Log, controls, Log panel geometry) via `i-slint-backend-testing` (test-only). |
+| `tools.rs` | Absolute-path resolution + admin PATH; `EXPECTED_TOOLS` catalog and `check_expected_tools` startup inventory. |
+| `ui_tests.rs` | UI unit/regression tests (title, startup Log, controls, Log panel, missing-tools banner) via `i-slint-backend-testing` (test-only). |
 | `model.rs` | UI-independent types: `Device`, `SafetyClass`, `OpKind`, `RebuildOptions`, `Update`, `LogLine`, `OpOutcome`. |
 | `lsblk.rs` | `lsblk --json` enumeration; resolves system disks via `findmnt` + `lsblk -s`; computes `is_usb` / `is_system` / `is_mounted`. |
 | `privileged.rs` | Runs external commands (optionally via `pkexec`), streaming `\r`/`\n`-delimited output chunks; best-effort cancel. |
@@ -80,6 +81,12 @@ main.rs  --- spawns --->  worker thread (worker.rs)
   minor when adding features). `build.rs` stamps `EDT_BUILD_DATE` (UTC). The
   window title and in-window heading are `USB Disk Checker <version>` via the
   `app-title` property; the first Log line announces start + version + build date.
+- **Startup tool inventory:** every binary the app may invoke is listed in
+  `tools::EXPECTED_TOOLS`. At launch, missing tools produce a top banner
+  (`missing-tools-banner`) and Log WARN lines with package/`apt install` hints;
+  when all are present a success Log line is written. `run_command` resolves
+  tools to absolute paths (and startup enriches PATH with `/usr/sbin`) so
+  desktop launches without sbin still find `badblocks` et al. under `pkexec`.
 - **Failures are self-explanatory:** every external tool runs only through
   `OpContext::run_command`, which always logs step name, exact `$` command,
   tool output, and return code (OK or FAILED) into a high-contrast scrollable

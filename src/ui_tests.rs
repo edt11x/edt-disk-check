@@ -127,6 +127,32 @@ fn ui_startup_log_announces_version_and_build_date() {
     let _ = ui.hide();
 }
 
+#[test]
+fn ui_missing_tools_banner_shows_when_set() {
+    let ui = new_window();
+    let banner = "Missing tools: badblocks. See Log for install hints.";
+    ui.set_missing_tools_banner(SharedString::from(banner));
+    ui.show().expect("show");
+
+    assert_eq!(ui.get_missing_tools_banner().as_str(), banner);
+    let found: Vec<_> =
+        ElementHandle::find_by_accessible_label(&ui, "missing-tools-banner").collect();
+    assert!(!found.is_empty(), "missing-tools banner must be accessible");
+    assert!(
+        found[0].size().height > 0.0 && found[0].size().width > 50.0,
+        "banner has no useful size: {:?}",
+        found[0].size()
+    );
+
+    // Clearing the property hides the banner (conditional if in Slint).
+    ui.set_missing_tools_banner(SharedString::new());
+    let gone: Vec<_> =
+        ElementHandle::find_by_accessible_label(&ui, "missing-tools-banner").collect();
+    assert!(gone.is_empty(), "banner should hide when property is empty");
+
+    let _ = ui.hide();
+}
+
 // ---------------------------------------------------------------------------
 // Primary controls (labels present and findable)
 // ---------------------------------------------------------------------------

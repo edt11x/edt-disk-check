@@ -1,6 +1,6 @@
 [package]
 name = "edt-disk-check"
-version = "0.2.0"
+version = "0.2.2"
 edition = "2021"
 description = "Graphical USB disk checker and rebuilder for Linux"
 license = "MIT"

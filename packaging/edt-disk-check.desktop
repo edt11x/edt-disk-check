@@ -3,7 +3,9 @@ Type=Application
 Name=USB Disk Checker
 GenericName=USB Drive Tester
 Comment=Test USB drives for errors and rebuild them as clean exFAT/FAT32
-Exec=edt-disk-check
+# PATH includes /usr/sbin so a shell-less desktop launch can still find
+# badblocks/wipefs/parted if absolute-path resolution is bypassed.
+Exec=env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin edt-disk-check
 Icon=drive-removable-media-usb
 Terminal=false
 Categories=System;Utility;HardwareSettings;

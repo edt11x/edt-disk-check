@@ -31,9 +31,16 @@ and shells out to native Linux tools, escalating per-operation via `pkexec`.
   ≥ 5.4.
 - **Toolchain:** Rust edition 2021, Cargo.
 - **Runtime:** a running polkit agent (for graphical `pkexec` prompts) and these
-  tools on `PATH`: `lsblk`, `findmnt`, `umount`, `udisksctl`, `wipefs`, `parted`,
-  `badblocks`, `f3probe`, `f3write`, `f3read`, `mkfs.exfat`, `mkfs.vfat`,
-  `fsck.exfat`, `fsck.vfat`, `journalctl`/`dmesg`, `date`, `sync`, `udevadm`.
+  tools installed (often under `/usr/sbin` on Debian/Ubuntu): `lsblk`, `findmnt`,
+  `umount`, `udisksctl`, `wipefs`, `parted`, `badblocks`, `f3probe`, `f3write`,
+  `f3read`, `mkfs.exfat`, `mkfs.vfat`, `fsck.exfat`, `fsck.vfat`,
+  `journalctl`/`dmesg`, `date`, `sync`, `udevadm`, `pkexec`.
+  At startup the app inventories every tool it may invoke
+  (`tools::check_expected_tools`). Missing tools produce a top-of-window banner
+  and WARN lines in the Log (with Debian/Ubuntu `apt install` hints). When all
+  tools are present, a success Log line is written. Tool resolution always
+  prefers absolute paths under `/usr/sbin` so desktop launches without sbin on
+  PATH still work.
 - Crate deps: `slint` 1.17, `serde`, `serde_json`, `regex`, `anyhow`,
   `thiserror`; build-dep `slint-build` 1.17.
 
@@ -213,7 +220,8 @@ That helper **always** writes to the Log, for both success and failure:
 4. `← <program>: OK (exit 0)` or `← <program>: FAILED (exit N)` (or launch error);
    on failure, also any `pkexec` hint (126 / 127)
 
-Example: `$ pkexec badblocks -wsv -b 4096 -t random /dev/sdX`.
+Example: `$ pkexec /usr/sbin/badblocks -wsv -b 4096 -t random /dev/sdX`
+(absolute path after tool resolution; bare `badblocks` is also accepted).
 
 **Log must never be empty on failure:** `fail()` always writes `FAILED: <summary>`
 into the Log (not only into the progress/status caption). When `Finished` is
@@ -290,7 +298,7 @@ Callbacks (Rust ↔ Slint): `refresh()`, `scan(int index)`,
 `cancel-op()`. Key properties: `app-title`, `busy`, `running-op`, `progress`, `phase`,
 `progress-caption`, `rate`, `status-summary`, `selected-index`, `devices`,
 `log-entries`, `fs-index`, `rebuild-label`, `surface-test`, `surface-full`,
-`confirm-visible`, `confirm-step`, `ack-data`, `ack-device`.
+`confirm-visible`, `confirm-step`, `ack-data`, `ack-device`, `missing-tools-banner`.
 
 ---
 
@@ -314,7 +322,8 @@ logic is unit-testable without a UI.
 ## 7. Module map (see `DESIGN.md` for detail)
 
 `main.rs` (event loop/wiring) · `model.rs` · `lsblk.rs` (enumeration+safety) ·
-`privileged.rs` (pkexec streaming runner + `exit_hint`) · `diagnostics.rs` ·
+`privileged.rs` (pkexec streaming runner + `exit_hint`) · `tools.rs` (absolute
+path resolution + admin PATH) · `diagnostics.rs` ·
 `worker.rs` (thread + triggers diagnostics) · `ops/mod.rs` (`OpContext`) ·
 `ops/badblocks.rs` (shared parsing + progress/rate tracker + error-breakdown) ·
 `ops/mount.rs` (udisks mount/unmount) · `ops/rate.rs` (throughput metering,
@@ -351,15 +360,16 @@ regression test `ui_tests::ui_log_panel_shows_entries_on_screen_and_is_scrollabl
   the same file; tests must be deterministic and free of real device I/O.
 - The safety invariant (S1/S2) is asserted against the host's real block devices
   in `lsblk.rs` tests: no system/non-USB disk is ever eligible.
-- Current suite: **37 tests** covering safety, lsblk JSON parsing, badblocks
+- Current suite: **65 tests** covering safety, lsblk JSON parsing, badblocks
   parsing/progress and error-breakdown parsing, filesystem-label sanitization,
   partition-path building, f3read loss detection, tool-failure concise-reason
   distillation (incl. last-line fallback), f3probe failure classification,
   throughput metering/formatting and f3 rate parsing, filesystem enumeration,
   file-tree walking, read-error classification, mountpoint parsing, scan preview,
   diagnostics filtering + recent-context, pkexec exit-code hints, output
-  sanitization, and the Log-panel UI regression (visible fixed-height rows +
-  scrollable content).
+  sanitization, version/build-date identity, tool path resolution + startup
+  inventory alerts, and the UI suite (title, startup Log, controls, missing-tools
+  banner, Log-panel visibility/scrollability).
 - Quality gates (all must pass): `cargo test`, `cargo fmt --check`,
   `cargo clippy --all-targets` (warning-free), `shellcheck install.sh
   packaging/*.sh`.

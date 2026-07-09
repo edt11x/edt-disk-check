@@ -4,7 +4,7 @@
 #
 # The package declares the native tools it shells out to as dependencies, so
 # `apt install ./edt-disk-check_<ver>_<arch>.deb` pulls in everything needed
-# (exfatprogs, dosfstools, f3, parted, udisks2, pkexec, ...). Shared-library
+# (e2fsprogs/badblocks, exfatprogs, dosfstools, f3, parted, udisks2, pkexec, ...). Shared-library
 # dependencies are derived automatically from the binary via ldd + dpkg -S.
 #
 # Usage:
@@ -59,7 +59,8 @@ derive_lib_deps() {
 LIB_DEPS="$(derive_lib_deps | paste -sd, - | sed 's/,/, /g')"
 
 # Native tools the application invokes at runtime.
-TOOL_DEPS="util-linux, coreutils, exfatprogs, dosfstools, f3, parted, udisks2, pkexec"
+# e2fsprogs provides /usr/sbin/badblocks (required for the read-only scan).
+TOOL_DEPS="util-linux, coreutils, e2fsprogs, exfatprogs, dosfstools, f3, parted, udisks2, pkexec"
 
 if [[ -n "$LIB_DEPS" ]]; then
     DEPENDS="${LIB_DEPS}, ${TOOL_DEPS}"

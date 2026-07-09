@@ -115,6 +115,9 @@ export component AppWindow inherits Window {
     // Which operation is currently running: 0 none, 1 scan, 2 rebuild. Used to
     // keep the button that launched the running op highlighted.
     in property <int> running-op: 0;
+    // Non-empty when startup tool inventory found missing binaries; shown as a
+    // banner so the user installs packages before a scan/rebuild fails.
+    in property <string> missing-tools-banner: "";
     in-out property <int> selected-index: -1;
 
     // --- callbacks to Rust ---
@@ -143,6 +146,29 @@ export component AppWindow inherits Window {
     }
 
     VerticalBox {
+        // Startup tool-inventory alert (hidden when every expected tool is found).
+        if root.missing-tools-banner != "": Rectangle {
+            background: #fff3e0;
+            border-width: 1px;
+            border-color: #ef6c00;
+            border-radius: 6px;
+            vertical-stretch: 0;
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+                Text {
+                    text: root.missing-tools-banner;
+                    color: #bf360c;
+                    font-size: 13px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                    accessible-role: text;
+                    accessible-label: "missing-tools-banner";
+                }
+            }
+        }
+
         // Header: title + Refresh on the left (over the device list column),
         // and the progress bar on the right (aligned with the "Selected device"
         // column below it).

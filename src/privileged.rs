@@ -41,7 +41,9 @@ pub fn exit_hint(status: &ExitStatus) -> Option<String> {
         ),
         Some(127) => Some(
             "the command was not found (exit 127). Install the required tool package \
-             (e.g. `f3`, `exfatprogs`, `dosfstools`) and make sure it is on PATH."
+             (e.g. `e2fsprogs` for badblocks, `f3`, `exfatprogs`, `dosfstools`). \
+             On Debian/Ubuntu many of these live in /usr/sbin — the app resolves \
+             absolute paths, but a manual terminal re-run needs sbin on PATH."
                 .to_string(),
         ),
         _ => None,

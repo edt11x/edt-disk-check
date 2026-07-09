@@ -105,6 +105,11 @@ impl OpContext {
         privileged: bool,
         mut on_line: impl FnMut(&str),
     ) -> Result<RunResult, String> {
+        // Resolve to an absolute path so desktop launches (PATH without /usr/sbin)
+        // and pkexec still find tools like badblocks at /usr/sbin/badblocks.
+        let program = crate::tools::resolve_or_name(program);
+        let program = program.as_str();
+
         self.info(format!("--- Step: {step} ---"));
         self.command(program, args, privileged);
 

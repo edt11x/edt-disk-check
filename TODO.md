@@ -35,10 +35,14 @@ Ordered roughly by value. See `PLAN.md` for context.
       via `ui_log_panel_shows_entries_on_screen_and_is_scrollable` on every
       `cargo test`.)*
 - [x] Healthy empty USB stick: read-only scan completed (0 bad blocks, empty fs).
+- [x] Desktop `.deb` launch finds `/usr/sbin/badblocks` (absolute-path resolution
+      + admin PATH + desktop Exec PATH); startup tool inventory banners missing
+      tools. Re-verify after installing 0.2.2+ on a clean desktop session.
 - [ ] Confirm a rebuild with the desktop auto-mounting the stick between steps
       still unmounts before each write (no more "is mounted" surface-test abort
       from a stale one-shot unmount).
-- [ ] Verify `.deb` install on a clean Debian/Ubuntu VM (`apt install ./*.deb`).
+- [ ] Verify `.deb` install on a clean Debian/Ubuntu VM (`apt install ./*.deb`)
+      and that Depends pulls in `e2fsprogs` (badblocks).
 - [ ] Verify `install.sh` on Fedora and/or Arch (package-name coverage).
 - [ ] Add integration tests that feed captured `badblocks`/`f3read` output through
       the parsers (fixtures), so parsing regressions are caught without hardware.

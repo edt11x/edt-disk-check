@@ -106,14 +106,15 @@ pkexec.
 
 - Rust (edition 2021) and Cargo.
 - A polkit agent (for the graphical `pkexec` prompts).
-- Native tools on `PATH`: `lsblk`, `findmnt`, `umount`, `udisksctl`, `wipefs`,
-  `parted`, `badblocks`, `f3probe`, `f3write`, `f3read`, `mkfs.exfat`,
-  `mkfs.vfat`, `fsck.exfat`, `fsck.vfat`.
+- Native tools on `PATH` (or under `/usr/sbin`): `lsblk`, `findmnt`, `umount`,
+  `udisksctl`, `wipefs`, `parted`, `badblocks`, `f3probe`, `f3write`, `f3read`,
+  `mkfs.exfat`, `mkfs.vfat`, `fsck.exfat`, `fsck.vfat`. The app checks for these
+  at startup and shows a banner + Log warning if any are missing.
 
 On Debian/Ubuntu:
 
 ```bash
-sudo apt install exfatprogs dosfstools f3 util-linux parted udisks2 policykit-1
+sudo apt install e2fsprogs exfatprogs dosfstools f3 util-linux parted udisks2 policykit-1
 ```
 
 ## Build & run
@@ -214,6 +215,7 @@ Log-panel visibility/scrollability.
 src/
   main.rs         Slint event loop + UI wiring
   version.rs      semver + build date helpers
+  tools.rs        tool path resolution + startup inventory
   ui_tests.rs     UI unit/regression tests (test-only)
   model.rs        UI-independent shared types
   lsblk.rs        device enumeration + safety classification
