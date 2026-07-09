@@ -103,10 +103,10 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = ui.as_weak();
         let state = state.clone();
         let log_model = log_model.clone();
-        ui.on_rebuild(move |index, fat32, label, surface, full_patterns| {
+        ui.on_rebuild(move |index, fs_kind, label, surface, full_patterns| {
             let Some(ui) = ui_weak.upgrade() else { return };
             let opts = RebuildOptions {
-                filesystem: if fat32 { FsKind::Fat32 } else { FsKind::Exfat },
+                filesystem: FsKind::from_index(fs_kind),
                 label: label.to_string(),
                 surface_test: surface,
                 surface_full_patterns: full_patterns,

@@ -127,7 +127,8 @@ export component AppWindow inherits Window {
     callback refresh();
     callback scan(int /*index*/);
     callback fsck(int /*index*/);
-    callback rebuild(int /*index*/, bool /*fat32*/, string /*label*/, bool /*surface*/, bool /*full-patterns*/);
+    // fs-kind: 0 exFAT, 1 FAT32, 2 NTFS (matches the Filesystem ComboBox).
+    callback rebuild(int /*index*/, int /*fs-kind*/, string /*label*/, bool /*surface*/, bool /*full-patterns*/);
     callback cancel-op();
 
     // --- confirm dialog state ---
@@ -357,7 +358,7 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         spacing: 4px;
                         Text {
-                            text: "ERASES the drive and rebuilds exFAT/FAT32. USB, non-system only.";
+                            text: "ERASES the drive and rebuilds exFAT/FAT32/NTFS. USB, non-system only.";
                             font-size: 11px;
                             color: #ff8a80;
                             wrap: word-wrap;
@@ -372,7 +373,7 @@ export component AppWindow inherits Window {
                             spacing: 6px;
                             Text { text: "Filesystem:"; vertical-alignment: center; font-size: 12px; }
                             ComboBox {
-                                model: ["exFAT (recommended)", "FAT32"];
+                                model: ["exFAT (recommended)", "FAT32", "NTFS"];
                                 current-index <=> root.fs-index;
                             }
                         }
@@ -612,7 +613,7 @@ export component AppWindow inherits Window {
                             root.confirm-visible = false;
                             root.rebuild(
                                 root.selected-index,
-                                root.fs-index == 1,
+                                root.fs-index,
                                 root.rebuild-label,
                                 root.surface-test,
                                 root.surface-full

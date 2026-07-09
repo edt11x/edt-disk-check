@@ -3,10 +3,15 @@
 # Build all distributables for edt-disk-check into ./dist:
 #   * <pkg>_<ver>_<arch>.deb                      (Debian/Ubuntu, apt resolves deps)
 #   * <pkg>-<ver>-linux-<arch>.tar.gz             (portable bundle: binary + install.sh)
+#   * <pkg>-<ver>.bundle                          (git bundle of this repository)
 #
 # Run this on a build host with the Rust toolchain (and dpkg-deb for the .deb).
+# The git bundle requires a git checkout (not a plain source tarball).
 #
 # Usage: packaging/make-dist.sh
+#
+# Clone from the git bundle later with:
+#   git clone edt-disk-check-<ver>.bundle edt-disk-check-linux
 
 set -euo pipefail
 
@@ -50,6 +55,18 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     packaging/build-deb.sh "$BIN"
 else
     echo ">> dpkg-deb not found; skipping .deb (tarball still produced)."
+fi
+
+# --- Git bundle (full repo history for offline clone / archival) ---
+GIT_BUNDLE="${OUT_DIR}/${PKG}-${VERSION}.bundle"
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo ">> Creating git bundle..."
+    # --all: every local branch + tags, so a clone can check out the same tips.
+    git bundle create "${GIT_BUNDLE}" --all
+    git bundle verify "${GIT_BUNDLE}"
+    echo ">> Wrote ${GIT_BUNDLE}"
+else
+    echo ">> Not a git work tree; skipping git bundle."
 fi
 
 echo

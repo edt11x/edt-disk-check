@@ -2,9 +2,9 @@
 //!
 //! Mirrors the manual workflow: unmount, counterfeit-capacity probe, optional
 //! full surface test, wipe signatures, fresh MBR partition table + one
-//! partition, format (exFAT or FAT32), an end-to-end f3write/f3read verify
-//! through the real filesystem, and finally a read-only `fsck` on the new
-//! filesystem to prove its consistency. Every privileged step goes through
+//! partition, format (exFAT / FAT32 / NTFS), an end-to-end f3write/f3read
+//! verify through the real filesystem, and finally a read-only `fsck` on the
+//! new filesystem to prove its consistency. Every privileged step goes through
 //! `pkexec`.
 //!
 //! This function assumes the caller has already confirmed the device is USB and
@@ -202,6 +202,10 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
     ) {
         return fail(ctx, "parted mklabel failed.");
     }
+    // Pass an fs-type so parted sets a Windows-friendly MBR type (0x0c / 0x07)
+    // instead of defaulting to Linux 0x83. parted has no "exfat" token; "ntfs"
+    // yields the same 0x07 used for exFAT on MBR sticks.
+    let parted_fs = parted_fs_type(opts.filesystem);
     if !step(
         ctx,
         "parted",
@@ -210,6 +214,7 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
             "--script".into(),
             "mkpart".into(),
             "primary".into(),
+            parted_fs.into(),
             "1MiB".into(),
             "100%".into(),
         ],
@@ -223,14 +228,16 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
         Some(p) => p,
         None => return fail(ctx, "New partition node did not appear."),
     };
-    ctx.info(format!("New partition: {part}"));
+    ctx.info(format!(
+        "New partition: {part} (MBR type hint via parted fs-type {parted_fs})"
+    ));
 
     // 6. Format.
     ctx.progress(0.7, "Formatting");
     if !mount::ensure_unmounted(ctx, &device.path, "mkfs") {
         return fail(ctx, "Could not unmount before formatting; aborting.");
     }
-    let label = sanitize_label(&opts.label);
+    let label = sanitize_label(&opts.label, opts.filesystem);
     let format_ok = match opts.filesystem {
         FsKind::Exfat => step(
             ctx,
@@ -250,17 +257,33 @@ pub fn run(ctx: &OpContext, device: &Device, opts: &RebuildOptions) -> OpOutcome
             ],
             "mkfs.vfat",
         ),
+        // Quick format (-Q); -F forces past "not a block device" / geometry
+        // warnings that sometimes appear on USB sticks under pkexec.
+        FsKind::Ntfs => step(
+            ctx,
+            "mkfs.ntfs",
+            &[
+                "-Q".into(),
+                "-F".into(),
+                "-L".into(),
+                label.clone(),
+                part.clone(),
+            ],
+            "mkfs.ntfs",
+        ),
     };
     if !format_ok {
         return fail(ctx, "Filesystem creation failed.");
     }
     ctx.success(format!(
         "Formatted {part} as {} labelled {label}.",
-        match opts.filesystem {
-            FsKind::Exfat => "exFAT",
-            FsKind::Fat32 => "FAT32",
-        }
+        opts.filesystem.display_name()
     ));
+
+    // Force kernel/udev/udisks to re-probe the new filesystem before mount.
+    // Without this, `udisksctl mount` often fails with "not a mountable
+    // filesystem" while blkid/fsck already see a valid volume.
+    refresh_filesystem_identity(ctx, &device.path, &part, opts.filesystem);
 
     // 7. End-to-end verification through the mounted filesystem.
     ctx.progress(0.8, "Verifying");
@@ -336,12 +359,13 @@ enum FsckResult {
 }
 
 /// Run a read-only consistency check on the freshly built (unmounted) filesystem
-/// to prove its integrity. Uses `fsck.exfat -n` / `fsck.vfat -n` so no changes
-/// are made.
+/// to prove its integrity. Uses `fsck.exfat -n` / `fsck.vfat -n` / `ntfsfix -n`
+/// so no changes are made.
 fn fsck(ctx: &OpContext, part: &str, fs: FsKind) -> FsckResult {
     let (program, args): (&str, Vec<String>) = match fs {
         FsKind::Exfat => ("fsck.exfat", vec!["-n".into(), part.to_string()]),
         FsKind::Fat32 => ("fsck.vfat", vec!["-n".into(), part.to_string()]),
+        FsKind::Ntfs => ("ntfsfix", vec!["-n".into(), part.to_string()]),
     };
     let res = ctx.run_command(
         &format!("filesystem check ({program})"),
@@ -854,32 +878,74 @@ fn verify_filesystem(ctx: &OpContext, part: &str, cancel: &Arc<AtomicBool>) -> V
     // which case `udisksctl mount` returns non-zero ("already mounted"). That is
     // not a real failure: resolve the mountpoint from the command output first,
     // then fall back to findmnt so verification can still proceed.
+    //
+    // Right after mkfs, udisks can still briefly report "not a mountable
+    // filesystem" even when blkid already sees the volume — retry a few times
+    // with a short settle between attempts.
     let mut mountpoint: Option<String> = None;
     let mut mount_output: Vec<String> = Vec::new();
-    let mount_args = ["mount".to_string(), "-b".to_string(), part.to_string()];
-    let res = ctx.run_command(
-        "mount for verification (udisksctl)",
-        "udisksctl",
-        &mount_args,
-        false,
-        |line| {
-            if mountpoint.is_none() {
-                if let Some(mp) = super::mount::parse_mountpoint(line) {
-                    mountpoint = Some(mp);
+    let mut last_res: Option<Result<crate::privileged::RunResult, String>> = None;
+    const MOUNT_ATTEMPTS: u32 = 8;
+    for attempt in 1..=MOUNT_ATTEMPTS {
+        if ctx.is_cancelled() {
+            return VerifyResult::Cancelled;
+        }
+        if let Some(mp) = super::mount::current_mountpoint(part) {
+            mountpoint = Some(mp);
+            break;
+        }
+        mount_output.clear();
+        let mount_args = ["mount".to_string(), "-b".to_string(), part.to_string()];
+        let res = ctx.run_command(
+            &format!("mount for verification (udisksctl, attempt {attempt}/{MOUNT_ATTEMPTS})"),
+            "udisksctl",
+            &mount_args,
+            false,
+            |line| {
+                if mountpoint.is_none() {
+                    if let Some(mp) = super::mount::parse_mountpoint(line) {
+                        mountpoint = Some(mp);
+                    }
                 }
-            }
-            mount_output.push(line.to_string());
-        },
-    );
-    if matches!(res, Ok(ref r) if r.cancelled) {
-        return VerifyResult::Cancelled;
+                mount_output.push(line.to_string());
+            },
+        );
+        if matches!(res, Ok(ref r) if r.cancelled) {
+            return VerifyResult::Cancelled;
+        }
+        if mountpoint.is_some() {
+            last_res = Some(res);
+            break;
+        }
+        if let Some(mp) = super::mount::current_mountpoint(part) {
+            mountpoint = Some(mp);
+            last_res = Some(res);
+            break;
+        }
+        last_res = Some(res);
+        if attempt < MOUNT_ATTEMPTS {
+            ctx.info(format!(
+                "udisks not ready to mount yet (attempt {attempt}/{MOUNT_ATTEMPTS}); re-probing..."
+            ));
+            // Soft re-trigger without requiring another pkexec for every retry.
+            let _ = std::process::Command::new("udevadm")
+                .args([
+                    "trigger",
+                    "--action=change",
+                    &format!("--name-match={}", part.trim_start_matches("/dev/")),
+                ])
+                .status();
+            let _ = std::process::Command::new("udevadm").arg("settle").status();
+            thread::sleep(Duration::from_millis(400));
+        }
     }
     let mountpoint = match mountpoint.or_else(|| super::mount::current_mountpoint(part)) {
         Some(mp) => mp,
         None => {
-            let reason = match res {
-                Ok(r) => concise_reason(&r.status, &mount_output),
-                Err(e) => format!("could not launch udisksctl ({e})"),
+            let reason = match last_res {
+                Some(Ok(r)) => concise_reason(&r.status, &mount_output),
+                Some(Err(e)) => format!("could not launch udisksctl ({e})"),
+                None => "no mount attempt completed".to_string(),
             };
             return VerifyResult::Failed(format!("could not mount new filesystem: {reason}"));
         }
@@ -1005,6 +1071,133 @@ fn sync_disk(ctx: &OpContext) {
 
 // --- Helpers -------------------------------------------------------------
 
+/// parted `mkpart` fs-type token that sets a Windows-friendly MBR partition type.
+///
+/// Without this, parted defaults to Linux `0x83`, which makes udisks more likely
+/// to treat a freshly formatted USB volume as non-mountable until a full re-probe
+/// (or unplug/replug). There is no `exfat` token in parted's list; `ntfs` maps to
+/// the same `0x07` used for exFAT on MBR sticks.
+fn parted_fs_type(fs: FsKind) -> &'static str {
+    match fs {
+        FsKind::Fat32 => "fat32",
+        FsKind::Exfat | FsKind::Ntfs => "ntfs",
+    }
+}
+
+/// Expected `TYPE=` values from `blkid -o export` for the chosen filesystem.
+fn expected_blkid_types(fs: FsKind) -> &'static [&'static str] {
+    match fs {
+        FsKind::Exfat => &["exfat"],
+        FsKind::Fat32 => &["vfat", "fat32", "fat"],
+        FsKind::Ntfs => &["ntfs"],
+    }
+}
+
+/// Parse a `blkid -o export` blob and check `TYPE=` against the chosen FS.
+/// Kept for unit tests of the export format; runtime uses [`fstype_matches`]
+/// on values from `lsblk`/`blkid -o value`.
+#[cfg(test)]
+fn blkid_type_matches(export: &str, fs: FsKind) -> bool {
+    for line in export.lines() {
+        let line = line.trim();
+        if let Some(val) = line.strip_prefix("TYPE=") {
+            let val = val.trim().trim_matches('"').to_ascii_lowercase();
+            return fstype_matches(&val, fs);
+        }
+    }
+    false
+}
+
+fn fstype_matches(detected: &str, fs: FsKind) -> bool {
+    expected_blkid_types(fs)
+        .iter()
+        .any(|t| detected == *t || detected.contains(t))
+}
+
+/// After `mkfs`, force the kernel and udev to re-read partition/FS metadata so
+/// udisks sees a mountable filesystem before verify tries to mount.
+fn refresh_filesystem_identity(ctx: &OpContext, disk: &str, part: &str, fs: FsKind) {
+    ctx.info("Refreshing kernel/udev filesystem identity after format...");
+    let _ = std::process::Command::new("sync").status();
+
+    // Prefer partprobe (rereads the partition table); fall back is fine if missing.
+    let _ = ctx.run_command(
+        "partprobe after format",
+        "partprobe",
+        &[disk.to_string()],
+        true,
+        |_| {},
+    );
+
+    let name = part.trim_start_matches("/dev/");
+    // udevadm trigger/settle are typically allowed for the session user; avoid
+    // extra pkexec prompts after the format step.
+    let _ = std::process::Command::new("udevadm")
+        .args([
+            "trigger",
+            "--action=change",
+            &format!("--name-match={name}"),
+        ])
+        .status();
+    let _ = std::process::Command::new("udevadm").arg("settle").status();
+    ctx.info(format!("Triggered udev change event for {name}"));
+
+    ctx.info(format!(
+        "Waiting for filesystem probe to report {} on {part}...",
+        fs.display_name()
+    ));
+    for attempt in 1..=20 {
+        if ctx.is_cancelled() {
+            return;
+        }
+        if let Some(detected) = probe_fstype(part) {
+            if fstype_matches(&detected, fs) {
+                ctx.info(format!(
+                    "Filesystem identity ready ({detected} on {part}, attempt {attempt})"
+                ));
+                return;
+            }
+        }
+        thread::sleep(Duration::from_millis(300));
+    }
+    ctx.warn(
+        "Probe did not confirm the new filesystem type in time; continuing — \
+         mount verify will retry if udisks is still catching up.",
+    );
+}
+
+/// Read the current filesystem type for a partition (unprivileged `lsblk`, then
+/// `blkid` cache). Used to wait until post-mkfs identity is visible.
+fn probe_fstype(part: &str) -> Option<String> {
+    if let Ok(out) = std::process::Command::new("lsblk")
+        .args(["-no", "FSTYPE", part])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .to_ascii_lowercase();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    if let Ok(out) = std::process::Command::new("blkid")
+        .args(["-o", "value", "-s", "TYPE", part])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .to_ascii_lowercase();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
 fn wait_for_partition(ctx: &OpContext, device: &Device) -> Option<String> {
     let part = partition_path(&device.path, 1);
     ctx.info("Waiting for partition to settle...");
@@ -1033,15 +1226,22 @@ fn partition_path(disk: &str, index: u32) -> String {
     }
 }
 
-/// FAT/exFAT tooling is happiest with an uppercase label of <=11 chars.
-fn sanitize_label(label: &str) -> String {
+/// Sanitize a volume label for the chosen filesystem.
+///
+/// FAT/exFAT tooling is happiest with an uppercase label of ≤11 chars.
+/// NTFS accepts longer labels (we cap at 32 for practical USB stick names).
+fn sanitize_label(label: &str, fs: FsKind) -> String {
+    let max_chars = match fs {
+        FsKind::Exfat | FsKind::Fat32 => 11,
+        FsKind::Ntfs => 32,
+    };
     let cleaned: String = label
         .trim()
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
         .collect();
     let upper = cleaned.to_uppercase();
-    let truncated: String = upper.chars().take(11).collect();
+    let truncated: String = upper.chars().take(max_chars).collect();
     if truncated.is_empty() {
         "USBDRIVE".to_string()
     } else {
@@ -1085,31 +1285,72 @@ mod tests {
     }
 
     #[test]
+    fn parted_fs_type_maps_windows_friendly_mbr_hints() {
+        assert_eq!(parted_fs_type(FsKind::Fat32), "fat32");
+        // parted has no exfat token; ntfs → MBR 0x07 (same as exFAT sticks).
+        assert_eq!(parted_fs_type(FsKind::Exfat), "ntfs");
+        assert_eq!(parted_fs_type(FsKind::Ntfs), "ntfs");
+    }
+
+    #[test]
+    fn blkid_type_matches_expected_filesystems() {
+        assert!(blkid_type_matches(
+            "DEVNAME=/dev/sdb1\nTYPE=exfat\n",
+            FsKind::Exfat
+        ));
+        assert!(blkid_type_matches("TYPE=vfat\n", FsKind::Fat32));
+        assert!(blkid_type_matches("TYPE=\"ntfs\"\n", FsKind::Ntfs));
+        assert!(!blkid_type_matches("TYPE=ext4\n", FsKind::Exfat));
+        assert!(!blkid_type_matches("UUID=abc\n", FsKind::Fat32));
+    }
+
+    #[test]
     fn sanitize_label_uppercases_and_truncates() {
-        assert_eq!(sanitize_label("usbdrive"), "USBDRIVE");
-        assert_eq!(sanitize_label("My Drive!"), "MYDRIVE");
-        assert_eq!(sanitize_label("   "), "USBDRIVE");
-        assert_eq!(sanitize_label(""), "USBDRIVE");
-        assert_eq!(sanitize_label("keep_dash-1"), "KEEP_DASH-1");
+        assert_eq!(sanitize_label("usbdrive", FsKind::Exfat), "USBDRIVE");
+        assert_eq!(sanitize_label("My Drive!", FsKind::Fat32), "MYDRIVE");
+        assert_eq!(sanitize_label("   ", FsKind::Exfat), "USBDRIVE");
+        assert_eq!(sanitize_label("", FsKind::Fat32), "USBDRIVE");
+        assert_eq!(sanitize_label("keep_dash-1", FsKind::Exfat), "KEEP_DASH-1");
     }
 
     #[test]
     fn sanitize_label_truncates_to_11_chars_keeping_allowed_punctuation() {
         // Spaces/punctuation are stripped, but '-' and '_' are kept, then the
         // result is truncated to 11 characters (FAT tooling limit).
-        assert_eq!(sanitize_label("way-too-long-label-name"), "WAY-TOO-LON");
-        assert_eq!(sanitize_label("EXACTLY_11X"), "EXACTLY_11X");
-        assert_eq!(sanitize_label("EXACTLY_11XY"), "EXACTLY_11X");
-        assert_eq!(sanitize_label("abcdefghijk"), "ABCDEFGHIJK");
+        assert_eq!(
+            sanitize_label("way-too-long-label-name", FsKind::Fat32),
+            "WAY-TOO-LON"
+        );
+        assert_eq!(sanitize_label("EXACTLY_11X", FsKind::Exfat), "EXACTLY_11X");
+        assert_eq!(sanitize_label("EXACTLY_11XY", FsKind::Exfat), "EXACTLY_11X");
+        assert_eq!(sanitize_label("abcdefghijk", FsKind::Fat32), "ABCDEFGHIJK");
     }
 
     #[test]
     fn sanitize_label_strips_non_ascii_and_symbols() {
-        assert_eq!(sanitize_label("café*drive"), "CAFDRIVE");
-        assert_eq!(sanitize_label("a b c"), "ABC");
+        assert_eq!(sanitize_label("café*drive", FsKind::Exfat), "CAFDRIVE");
+        assert_eq!(sanitize_label("a b c", FsKind::Fat32), "ABC");
         // A label with nothing usable falls back to the default.
-        assert_eq!(sanitize_label("***"), "USBDRIVE");
-        assert_eq!(sanitize_label("日本語"), "USBDRIVE");
+        assert_eq!(sanitize_label("***", FsKind::Exfat), "USBDRIVE");
+        assert_eq!(sanitize_label("日本語", FsKind::Fat32), "USBDRIVE");
+    }
+
+    #[test]
+    fn sanitize_label_ntfs_allows_longer_names() {
+        let long = "my-very-long-usb-volume-label-name";
+        let out = sanitize_label(long, FsKind::Ntfs);
+        assert_eq!(out.chars().count(), 32);
+        assert!(out.starts_with("MY-VERY-LONG-USB-VOLUME-LABEL-N"));
+        assert_eq!(sanitize_label("ntfs_stick", FsKind::Ntfs), "NTFS_STICK");
+    }
+
+    #[test]
+    fn fs_kind_from_index_maps_combo_box() {
+        assert_eq!(FsKind::from_index(0), FsKind::Exfat);
+        assert_eq!(FsKind::from_index(1), FsKind::Fat32);
+        assert_eq!(FsKind::from_index(2), FsKind::Ntfs);
+        assert_eq!(FsKind::from_index(99), FsKind::Exfat);
+        assert_eq!(FsKind::Ntfs.display_name(), "NTFS");
     }
 
     #[test]

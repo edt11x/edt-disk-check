@@ -20,7 +20,7 @@ Progress:
 - [ ] 2. Lint: fmt, clippy, shellcheck
 - [ ] 3. De-duplicate
 - [ ] 4. Clean build
-- [ ] 5. Build installer
+- [ ] 5. Build installer (+ git bundle)
 - [ ] 6. (Optional) Commit Workflow
 ```
 
@@ -50,12 +50,18 @@ Progress:
 - `cargo clean && cargo build` must succeed with no warnings.
 - Re-run `cargo test` to confirm the clean build still passes.
 
-## 5. Build installer
-- `packaging/make-dist.sh` builds the release binary and produces both
-  `dist/edt-disk-check_<ver>_<arch>.deb` and the portable
-  `dist/edt-disk-check-<ver>-linux-<arch>.tar.gz`.
+## 5. Build installer (+ git bundle)
+- `packaging/make-dist.sh` builds the release binary and produces:
+  - `dist/edt-disk-check_<ver>_<arch>.deb`
+  - `dist/edt-disk-check-<ver>-linux-<arch>.tar.gz` (portable)
+  - `dist/edt-disk-check-<ver>.bundle` (git bundle of the repository: all
+    local branches + tags via `git bundle create … --all`)
 - Sanity-check the `.deb` with `dpkg-deb -I dist/*.deb` (verify Depends) and
   `dpkg-deb -c dist/*.deb` (verify layout).
+- Sanity-check the git bundle with `git bundle verify dist/*.bundle` (already
+  run inside `make-dist.sh`; re-run if you need to confirm after the fact).
+- Clone from the bundle later with:
+  `git clone dist/edt-disk-check-<ver>.bundle edt-disk-check-linux`
 
 ## 6. Optional: Commit Workflow
 - If the user also wants to commit/push, run the `commit-workflow` skill.

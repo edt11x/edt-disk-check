@@ -2,7 +2,7 @@
 
 A graphical Linux application (Rust + [Slint](https://slint.dev)) for testing USB
 flash drives and, when explicitly confirmed, destructively rebuilding them as a
-clean exFAT (or FAT32) drive. The GUI stays unprivileged and shells out to
+clean exFAT, FAT32, or NTFS drive. The GUI stays unprivileged and shells out to
 native tools, requesting root per-operation via `pkexec` (polkit).
 
 ## Safety first
@@ -58,11 +58,13 @@ destructive write step the drive is live-checked and unmounted if needed
 3. Optional full `badblocks -w` surface test (4 patterns, or a single random
    pass); unmount check first.
 4. `wipefs -a`, then a fresh MBR (`msdos`) table with one partition
-   (`parted mkpart primary 1MiB 100%`); unmount check first.
-5. `mkfs.exfat` (or `mkfs.vfat -F 32`); unmount check first.
-6. End-to-end verify: mount via `udisksctl`, `f3write` then `f3read`, clean up
+   (`parted mkpart primary <fat32|ntfs> 1MiB 100%` — Windows-friendly MBR type);
+   unmount check first.
+5. `mkfs.exfat`, `mkfs.vfat -F 32`, or `mkfs.ntfs -Q -F` (per ComboBox); unmount check first.
+   Then `partprobe` + `udevadm trigger/settle` so udisks sees the new filesystem.
+6. End-to-end verify: mount via `udisksctl` (with retries), `f3write` then `f3read`, clean up
    `*.h2w`, `sync`, unmount.
-7. Final consistency check: `fsck.exfat -n` (or `fsck.vfat -n`) on the
+7. Final consistency check: `fsck.exfat -n`, `fsck.vfat -n`, or `ntfsfix -n` on the
    unmounted, freshly built filesystem (unmount check first).
 
 ## Installing
@@ -78,6 +80,9 @@ This produces, in `dist/`:
 
 - `edt-disk-check_<ver>_<arch>.deb` - Debian/Ubuntu package.
 - `edt-disk-check-<ver>-linux-<arch>.tar.gz` - portable bundle for any distro.
+- `edt-disk-check-<ver>.bundle` - git bundle of the repository (all local
+  branches + tags). Clone with
+  `git clone edt-disk-check-<ver>.bundle edt-disk-check-linux`.
 
 ### Debian / Ubuntu (.deb)
 
@@ -113,13 +118,13 @@ pkexec.
 - A polkit agent (for the graphical `pkexec` prompts).
 - Native tools on `PATH` (or under `/usr/sbin`): `lsblk`, `findmnt`, `umount`,
   `udisksctl`, `wipefs`, `parted`, `badblocks`, `f3probe`, `f3write`, `f3read`,
-  `mkfs.exfat`, `mkfs.vfat`, `fsck.exfat`, `fsck.vfat`. The app checks for these
+  `mkfs.exfat`, `mkfs.vfat`, `mkfs.ntfs`, `fsck.exfat`, `fsck.vfat`, `ntfsfix`. The app checks for these
   at startup and shows a banner + Log warning if any are missing.
 
 On Debian/Ubuntu:
 
 ```bash
-sudo apt install e2fsprogs exfatprogs dosfstools f3 util-linux parted udisks2 policykit-1
+sudo apt install e2fsprogs exfatprogs dosfstools ntfs-3g f3 util-linux parted udisks2 policykit-1
 ```
 
 ## Build & run

@@ -35,6 +35,9 @@ Ordered roughly by value. See `PLAN.md` for context.
       via `ui_log_panel_shows_entries_on_screen_and_is_scrollable` on every
       `cargo test`.)*
 - [x] Healthy empty USB stick: read-only scan completed (0 bad blocks, empty fs).
+- [x] Healthy USB stick: full destructive rebuild (exFAT) — post-format mount,
+      f3write/f3read (7.4 GB OK), fsck clean. Mountability fix (MBR type +
+      partprobe/udevadm + mount retries) validated on hardware.
 - [x] Desktop `.deb` launch finds `/usr/sbin/badblocks` (absolute-path resolution
       + admin PATH + desktop Exec PATH); startup tool inventory banners missing
       tools. Re-verify after installing 0.2.2+ on a clean desktop session.
@@ -58,6 +61,8 @@ Ordered roughly by value. See `PLAN.md` for context.
 - [ ] Desktop icon asset instead of the themed `drive-removable-media-usb` name.
 
 ## Packaging / release
+- [x] `make-dist.sh` writes a git bundle (`dist/edt-disk-check-<ver>.bundle`)
+      alongside the `.deb` and portable tarball.
 - [ ] Set a real `Maintainer` in `packaging/build-deb.sh`.
 - [ ] Consider an AppImage/Flatpak for fully self-contained GUI-lib bundling.
 - [ ] Optional bundled polkit policy to reduce repeated prompts (security review
@@ -65,6 +70,9 @@ Ordered roughly by value. See `PLAN.md` for context.
 - [ ] CI pipeline (GitLab CI) to run fmt/clippy/test and build artifacts on tag.
 
 ## Robustness
-- [ ] Handle partition re-read failures after `parted` more gracefully
-      (`partprobe` fallback).
+- [x] After `mkfs`, force partition/FS re-probe (`partprobe`, `udevadm trigger`,
+      FSTYPE poll) and retry `udisksctl mount` so verify is not blocked by stale
+      udisks metadata; set Windows-friendly MBR type via parted fs-type.
+- [ ] Handle remaining partition re-read edge cases after `parted` more
+      gracefully if the node never appears.
 - [ ] Investigate reliable cancellation of privileged children.

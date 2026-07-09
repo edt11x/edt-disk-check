@@ -136,6 +136,27 @@ pub struct RebuildOptions {
 pub enum FsKind {
     Exfat,
     Fat32,
+    Ntfs,
+}
+
+impl FsKind {
+    /// Map a UI ComboBox index (0 exFAT, 1 FAT32, 2 NTFS) to a filesystem kind.
+    pub fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::Fat32,
+            2 => Self::Ntfs,
+            _ => Self::Exfat,
+        }
+    }
+
+    /// Short display name for Log / summaries.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Exfat => "exFAT",
+            Self::Fat32 => "FAT32",
+            Self::Ntfs => "NTFS",
+        }
+    }
 }
 
 /// A progress/log/state update emitted by the worker toward the UI.

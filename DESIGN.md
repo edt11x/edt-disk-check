@@ -40,7 +40,7 @@ main.rs  --- spawns --->  worker thread (worker.rs)
 | `ops/fileread.rs` | Scan pass 2: enumerate filesystems (lsblk JSON), mount read-only, walk the tree, read every file in-process (metering throughput), classify media vs. non-media read errors. |
 | `ops/fsck.rs` | Standalone filesystem check: unmount then run mapped fsck per data filesystem; refused on system disks. |
 | `ops/scan.rs` | Two-pass read-only scan: pass 1 `badblocks -sv` (0-0.5 progress), pass 2 file-read (0.5-1.0); combines both into one verdict. |
-| `ops/rebuild.rs` | Destructive pipeline: live `ensure_unmounted` before every write, f3probe (+ failure verdict classification), optional surface test, wipefs, parted, mkfs, f3write/f3read verify, final read-only `fsck`; `fail()` always logs to the Log. |
+| `ops/rebuild.rs` | Destructive pipeline: live `ensure_unmounted` before every write, f3probe (+ failure verdict classification), optional surface test, wipefs, parted (Windows-friendly MBR fs-type), mkfs (exFAT/FAT32/NTFS), post-mkfs identity refresh (`partprobe`/`udevadm` + FSTYPE poll), f3write/f3read verify with mount retries, final read-only `fsck`/`ntfsfix`; `fail()` always logs to the Log. |
 | `worker.rs` | Runs the chosen op on a thread; triggers diagnostics on failure. |
 | `diagnostics.rs` | On failure, searches kernel logs (`journalctl -k --since`, fallback `dmesg`) for device-related faults. |
 

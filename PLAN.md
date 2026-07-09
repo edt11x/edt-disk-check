@@ -7,7 +7,7 @@ the end of each working session (see the `commit-workflow` skill).
 
 A functional Slint + Rust GUI that enumerates USB drives, refuses system/non-USB
 disks, runs a read-only block scan, and (behind confirmations) destructively
-rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
+rebuilds a drive as exFAT/FAT32/NTFS. Installers (.deb + portable tarball) build.
 
 ## Done
 
@@ -25,10 +25,12 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
   reads every file end to end in-process (Rust `File::read`, bytes discarded),
   streaming each filename to the live status. Progress bar split 0-0.5 (blocks)
   / 0.5-1.0 (files).
-- Destructive rebuild ends with a read-only `fsck.exfat -n` / `fsck.vfat -n`
-  consistency check on the freshly built filesystem. End-to-end verify tolerates
-  the desktop auto-mounting the new fs (findmnt fallback) and surfaces a concrete
-  reason (tool output/exit code) in the summary on any incomplete verify.
+- Destructive rebuild ends with a read-only `fsck.exfat -n` / `fsck.vfat -n` /
+  `ntfsfix -n` consistency check on the freshly built filesystem. End-to-end
+  verify tolerates the desktop auto-mounting the new fs (findmnt fallback) and
+  surfaces a concrete reason (tool output/exit code) in the summary on any
+  incomplete verify. Rebuild filesystem choices: exFAT, FAT32, or NTFS
+  (`mkfs.ntfs -Q -F`; package `ntfs-3g`).
 - Live unmount-before-write: `ensure_unmounted` re-queries `lsblk` and unmounts
   (up to 3 rounds) before every destructive write step (f3probe, surface test,
   wipefs, parted, mkfs, fsck), because desktops remount USB sticks between steps.
@@ -42,10 +44,17 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
   mirrors to stderr (`[edt-disk-check] …`) for terminal diagnosis.
   Surface-test and f3probe failures still get targeted verdicts and next steps;
   kernel-log diagnostics print the manual `journalctl`/`dmesg` command.
-- Version identity (0.3.1): `src/version.rs` + `build.rs` stamp `EDT_BUILD_DATE`;
+- Version identity (0.3.2): `src/version.rs` + `build.rs` stamp `EDT_BUILD_DATE`;
   window/header title is `USB Disk Checker <semver>` via `app-title`; first Log
   line announces start + version + build date. Bump Cargo.toml minor/patch when
   adding user-visible features.
+- NTFS rebuild target (`FsKind::Ntfs`): ComboBox exFAT/FAT32/NTFS; `mkfs.ntfs`
+  / `ntfsfix`; packaging depends on `ntfs-3g`.
+- Post-format mountability: Windows-friendly MBR type via parted fs-type,
+  `partprobe` + `udevadm trigger/settle`, poll FSTYPE, retry `udisksctl mount`
+  so verify no longer fails with "not a mountable filesystem" right after mkfs.
+- `make-dist.sh` also writes `dist/edt-disk-check-<ver>.bundle` (git bundle
+  `--all`) for offline clone / archival.
 - Filesystem check op (`OpKind::Fsck`, `ops/fsck.rs`): UI GroupBox between scan
   and rebuild; unmounts then runs mapped fsck per data filesystem; refused on
   system/OS disks (`can_fsck`); shared `mount::ensure_unmounted` with rebuild.
@@ -65,13 +74,14 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
 - Installers: `packaging/build-deb.sh`, `install.sh`, `packaging/make-dist.sh`.
 - Shared `badblocks` parsing extracted to `ops/badblocks.rs`; throughput metering
   in `ops/rate.rs`.
-- 68 unit/UI tests (safety invariant incl. can_fsck, JSON parsing, badblocks
-  parsing + error-breakdown, label sanitization, partition paths, f3read loss
-  detection, tool-failure concise reason, f3probe failure classification, rate
-  metering, diagnostics filtering, mountpoint parsing, filesystem enumeration,
-  file walking, read-error class, version/build-date identity, tool path
-  resolution + startup inventory, fsck command mapping, UI title/startup
-  Log/fsck button/missing-tools banner, Log-panel visibility/scrollability).
+- 72 unit/UI tests (safety invariant incl. can_fsck, JSON parsing, badblocks
+  parsing + error-breakdown, label sanitization, partition paths, parted
+  fs-type / blkid matching, f3read loss detection, tool-failure concise reason,
+  f3probe failure classification, rate metering, diagnostics filtering,
+  mountpoint parsing, filesystem enumeration, file walking, read-error class,
+  version/build-date identity, tool path resolution + startup inventory, fsck
+  command mapping, UI title/startup Log/fsck button/missing-tools banner,
+  Log-panel visibility/scrollability).
 - Reusable Cursor workflows: `build-and-install-workflow`, `commit-workflow`
   (skills under `.cursor/skills/` + commands under `.cursor/commands/`).
 - Real USB stick exercised: read-only scan of an empty exFAT stick completed
@@ -107,8 +117,9 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
 - Mid-operation cancel of a root `pkexec` child is best-effort only.
 - Reading kernel logs generally needs root, so diagnostics trigger a `pkexec`
   prompt on failure.
-- A healthy empty USB stick has been scanned end-to-end; rebuild and known-bad/
-  fake-drive paths still need hardware validation.
+- Healthy empty USB stick: read-only scan and full destructive rebuild (exFAT)
+  validated end-to-end — mount after format, f3write/f3read, fsck clean.
+  Known-bad/fake-drive paths still need hardware validation.
 - `.deb` `Maintainer` field is a placeholder.
 
 ## Next steps

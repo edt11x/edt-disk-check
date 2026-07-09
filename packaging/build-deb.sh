@@ -4,7 +4,7 @@
 #
 # The package declares the native tools it shells out to as dependencies, so
 # `apt install ./edt-disk-check_<ver>_<arch>.deb` pulls in everything needed
-# (e2fsprogs/badblocks, exfatprogs, dosfstools, f3, parted, udisks2, pkexec, ...). Shared-library
+# (e2fsprogs/badblocks, exfatprogs, dosfstools, ntfs-3g, f3, parted, udisks2, pkexec, ...). Shared-library
 # dependencies are derived automatically from the binary via ldd + dpkg -S.
 #
 # Usage:
@@ -60,7 +60,7 @@ LIB_DEPS="$(derive_lib_deps | paste -sd, - | sed 's/,/, /g')"
 
 # Native tools the application invokes at runtime.
 # e2fsprogs provides /usr/sbin/badblocks (required for the read-only scan).
-TOOL_DEPS="util-linux, coreutils, e2fsprogs, exfatprogs, dosfstools, f3, parted, udisks2, pkexec"
+TOOL_DEPS="util-linux, coreutils, e2fsprogs, exfatprogs, dosfstools, ntfs-3g, f3, parted, udisks2, pkexec"
 
 if [[ -n "$LIB_DEPS" ]]; then
     DEPENDS="${LIB_DEPS}, ${TOOL_DEPS}"
@@ -84,7 +84,7 @@ Recommends: systemd, libgl1, libegl1, libwayland-client0, libxkbcommon0
 Description: Graphical USB disk checker and rebuilder
  A Slint + Rust GUI that safely tests USB flash drives for errors (read-only)
  and, behind multiple confirmations, destructively rebuilds them as a clean
- exFAT or FAT32 drive. Privileged operations run via pkexec; the app refuses to
+ exFAT, FAT32, or NTFS drive. Privileged operations run via pkexec; the app refuses to
  operate on system or non-USB disks.
 EOF
 

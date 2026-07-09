@@ -87,7 +87,7 @@ find_desktop() {
 install_deps() {
     # Package names are identical across distros except pkexec, which lives in
     # the `polkit` package everywhere but Debian/Ubuntu (`pkexec`).
-    local common=(util-linux coreutils e2fsprogs exfatprogs dosfstools f3 parted udisks2)
+    local common=(util-linux coreutils e2fsprogs exfatprogs dosfstools ntfs-3g f3 parted udisks2)
     if command -v apt-get >/dev/null 2>&1; then
         echo ">> Installing dependencies with apt..."
         apt-get update

@@ -17,7 +17,7 @@ A graphical Linux application that:
 1. Tests USB flash drives for read errors and intermittent behavior **without
    writing to them** (so a failing drive stays recoverable).
 2. Optionally, and only behind explicit multi-step confirmation, **destructively
-   rebuilds** a USB drive as a clean exFAT (or FAT32) filesystem, testing it
+   rebuilds** a USB drive as a clean exFAT, FAT32, or NTFS filesystem, testing it
    thoroughly in the process.
 
 The GUI is written in Rust + [Slint](https://slint.dev). It stays unprivileged
@@ -33,8 +33,9 @@ and shells out to native Linux tools, escalating per-operation via `pkexec`.
 - **Runtime:** a running polkit agent (for graphical `pkexec` prompts) and these
   tools installed (often under `/usr/sbin` on Debian/Ubuntu): `lsblk`, `findmnt`,
   `umount`, `udisksctl`, `wipefs`, `parted`, `badblocks`, `f3probe`, `f3write`,
-  `f3read`, `mkfs.exfat`, `mkfs.vfat`, `fsck.exfat`, `fsck.vfat`,
-  `journalctl`/`dmesg`, `date`, `sync`, `udevadm`, `pkexec`.
+  `f3read`, `mkfs.exfat`, `mkfs.vfat`, `mkfs.ntfs`, `fsck.exfat`, `fsck.vfat`,
+  `ntfsfix`, `journalctl`/`dmesg`, `date`, `sync`, `udevadm`, `partprobe`,
+  `pkexec`.
   At startup the app inventories every tool it may invoke
   (`tools::check_expected_tools`). Missing tools produce a top-of-window banner
   and WARN lines in the Log (with Debian/Ubuntu `apt install` hints). When all
@@ -193,12 +194,20 @@ mounts plus `sudo umount <device>?*`.
    command" hint.
 4. **Wipe signatures** `wipefs -a <device>` (0.55), after `ensure_unmounted`.
 5. **Partition** `parted <device> --script mklabel msdos` then
-   `parted <device> --script mkpart primary 1MiB 100%` (0.6), after
-   `ensure_unmounted`; wait for the new partition node (`udevadm settle` + poll).
+   `parted <device> --script mkpart primary <fs-type> 1MiB 100%` (0.6), after
+   `ensure_unmounted`. `<fs-type>` is `fat32` for FAT32, or `ntfs` for exFAT/NTFS
+   (parted has no exfat token; both map to MBR type `0x07` instead of Linux
+   `0x83`). Wait for the new partition node (`udevadm settle` + poll).
 6. **Format** (0.7), after `ensure_unmounted`: exFAT → `mkfs.exfat -L <LABEL>
-   <part>`; FAT32 → `mkfs.vfat -F 32 -n <LABEL> <part>`. Label sanitized: keep
-   `[A-Za-z0-9_-]`, uppercase, ≤ 11 chars, default `USBDRIVE`.
-7. **Verify end-to-end** (0.8–0.95): `udisksctl mount`, `f3write <mp>/`,
+   <part>`; FAT32 → `mkfs.vfat -F 32 -n <LABEL> <part>`; NTFS →
+   `mkfs.ntfs -Q -F -L <LABEL> <part>`. Label sanitized: keep
+   `[A-Za-z0-9_-]`, uppercase; ≤ 11 chars for FAT/exFAT or ≤ 32 for NTFS;
+   default `USBDRIVE`. Then **refresh identity**: `sync`, `partprobe`,
+   `udevadm trigger --action=change`, `udevadm settle`, and poll `lsblk`/`blkid`
+   until the expected `FSTYPE` appears (avoids udisks "not a mountable
+   filesystem" right after mkfs).
+7. **Verify end-to-end** (0.8–0.95): `udisksctl mount` (retried with short
+   settle/re-trigger if udisks is still catching up), `f3write <mp>/`,
    `f3read <mp>/`, detect non-zero lost/corrupted/overwritten sectors, remove
    `*.h2w`, `sync`, unmount. The write/read throughput f3 prints is parsed
    (`ops::rate::parse_rate`) and shown live on the main page (`Write <rate>` /
@@ -211,7 +220,8 @@ mounts plus `sudo umount <device>?*`.
    output/exit code) into both the log and the summary.
 8. **fsck** (0.96–1.0), after `ensure_unmounted`: read-only consistency check on
    the unmounted partition: exFAT → `fsck.exfat -n <part>`; FAT32 →
-   `fsck.vfat -n <part>`. Non-zero exit → fail; missing tool → skip with warning.
+   `fsck.vfat -n <part>`; NTFS → `ntfsfix -n <part>`. Non-zero exit → fail;
+   missing tool → skip with warning.
 
 Partition path derivation: append `1` normally, `p1` when the disk name ends in a
 digit (nvme/mmc).
@@ -299,7 +309,7 @@ Single window (`AppWindow`, defined in `ui/app.slint`).
   - "Filesystem check" group: description + "Check filesystem (fsck)" button →
     `fsck(index)`. Enabled only when `can-fsck`. While running: highlighted and
     labelled "Checking… (running)".
-  - "Destructive rebuild" group: filesystem ComboBox (exFAT/FAT32), label
+  - "Destructive rebuild" group: filesystem ComboBox (exFAT/FAT32/NTFS), label
     `LineEdit`, "Run full badblocks surface test" checkbox, "Four patterns"
     checkbox (enabled only when surface test is on), and "Destructive rebuild…"
     button that opens the confirmation overlay. While a rebuild runs this button
@@ -315,11 +325,11 @@ Single window (`AppWindow`, defined in `ui/app.slint`).
   step, command, tool output, and return code for the current/last operation.
 - **Confirmation overlay (3 steps):** step 1 data-loss acknowledgement
   (`ack-data`), step 2 device acknowledgement (`ack-device`), step 3 final
-  confirm → fires `rebuild(index, fat32, label, surface, full_patterns)`. A
+  confirm → fires `rebuild(index, fs_kind, label, surface, full_patterns)`. A
   modal scrim swallows background clicks.
 
 Callbacks (Rust ↔ Slint): `refresh()`, `scan(int index)`, `fsck(int index)`,
-`rebuild(int index, bool fat32, string label, bool surface, bool full_patterns)`,
+`rebuild(int index, int fs_kind, string label, bool surface, bool full_patterns)`,
 `cancel-op()`. Key properties: `app-title`, `busy`, `running-op`, `progress`, `phase`,
 `progress-caption`, `rate`, `status-summary`, `selected-index`, `devices`,
 `log-entries`, `fs-index`, `rebuild-label`, `surface-test`, `surface-full`,
@@ -335,9 +345,8 @@ Callbacks (Rust ↔ Slint): `refresh()`, `scan(int index)`, `fsck(int index)`,
 - `OpKind::{ Scan, Fsck, Rebuild(RebuildOptions) }`.
 - `MountedPartition { path, mountpoint }`.
 - `SafetyClass { is_usb, is_system, is_mounted }`.
-- `OpKind::Scan | OpKind::Rebuild(RebuildOptions)`.
 - `RebuildOptions { filesystem: FsKind, label, surface_test, surface_full_patterns }`.
-- `FsKind::Exfat | Fat32`.
+- `FsKind::Exfat | Fat32 | Ntfs` (`from_index`: 0/1/2 from the ComboBox).
 - `Update`, `LogLine`/`LogLevel`, `OpOutcome { success, summary }`.
 
 Backend types are deliberately independent of the Slint-generated types so the
@@ -367,11 +376,14 @@ regression test `ui_tests::ui_log_panel_shows_entries_on_screen_and_is_scrollabl
 - `packaging/make-dist.sh` → release build + `dist/` artifacts:
   - `edt-disk-check_<ver>_<arch>.deb` (via `packaging/build-deb.sh`): library
     deps auto-derived from the binary (`ldd` + `dpkg -S`, paths canonicalized)
-    plus the tool packages (exfatprogs, dosfstools, f3, parted, udisks2, pkexec,
+    plus the tool packages (exfatprogs, dosfstools, ntfs-3g, f3, parted, udisks2, pkexec,
     util-linux, coreutils); installs binary to `/usr/bin`, `.desktop` to
     `/usr/share/applications`, README to `/usr/share/doc`.
   - `edt-disk-check-<ver>-linux-<arch>.tar.gz`: binary + `install.sh` + desktop +
     README.
+  - `edt-disk-check-<ver>.bundle`: git bundle of the repository (`git bundle
+    create … --all`); clone with
+    `git clone edt-disk-check-<ver>.bundle edt-disk-check-linux`.
 - `install.sh` (universal): detects apt/dnf/pacman/zypper, installs tool deps,
   places binary and desktop entry; supports `--uninstall`, `--skip-deps`,
   `--help`.
@@ -386,9 +398,10 @@ regression test `ui_tests::ui_log_panel_shows_entries_on_screen_and_is_scrollabl
   the same file; tests must be deterministic and free of real device I/O.
 - The safety invariant (S1/S2) is asserted against the host's real block devices
   in `lsblk.rs` tests: no system/non-USB disk is ever eligible.
-- Current suite: **68 tests** covering safety (incl. `can_fsck`), lsblk JSON
+- Current suite: **72 tests** covering safety (incl. `can_fsck`), lsblk JSON
   parsing, badblocks parsing/progress and error-breakdown parsing,
-  filesystem-label sanitization, partition-path building, f3read loss detection,
+  filesystem-label sanitization, partition-path building, parted fs-type /
+  blkid-type matching, f3read loss detection,
   tool-failure concise-reason distillation (incl. last-line fallback), f3probe
   failure classification, throughput metering/formatting and f3 rate parsing,
   filesystem enumeration, file-tree walking, read-error classification,
