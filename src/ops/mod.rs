@@ -51,6 +51,15 @@ impl OpContext {
     }
 
     pub fn log(&self, line: LogLine) {
+        // Always mirror to stderr so a blank on-screen Log is still diagnosable
+        // from the terminal that launched the app (`cargo run`).
+        let tag = match line.level {
+            crate::model::LogLevel::Info => "INFO",
+            crate::model::LogLevel::Warn => "WARN",
+            crate::model::LogLevel::Error => "ERR ",
+            crate::model::LogLevel::Success => "OK  ",
+        };
+        eprintln!("[edt-disk-check] {tag} {}", line.text);
         let _ = self.tx.send(Update::Log(line));
     }
 

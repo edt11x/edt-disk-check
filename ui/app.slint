@@ -20,6 +20,11 @@ export struct DeviceRow {
     block-reason: string,
 }
 
+export struct LogEntry {
+    text: string,
+    level: int,   // 0 info, 1 warn, 2 error, 3 success
+}
+
 component Badge inherits Rectangle {
     in property <string> text;
     in property <color> bg;
@@ -86,7 +91,9 @@ component GranularProgress inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "USB Disk Checker";
+    // Set from Rust to include the semver, e.g. "USB Disk Checker 0.2.0".
+    in property <string> app-title: "USB Disk Checker";
+    title: root.app-title;
     preferred-width: 1000px;
     preferred-height: 900px;
     min-width: 820px;
@@ -94,10 +101,10 @@ export component AppWindow inherits Window {
 
     // --- state from Rust ---
     in property <[DeviceRow]> devices;
-    // Full operation history as plain text (step, command, output, return code).
-    // A single Text inside ScrollView is far more reliable than a ListView of
-    // wrapped items, which often collapsed to zero height and looked empty.
-    in property <string> log-text;
+    // Operation history: each entry is one log line. Rendered with a FIXED row
+    // height so wrapped-text layout cannot collapse items to 0px (that bug made
+    // the Log look empty even when the model was full).
+    in property <[LogEntry]> log-entries;
     in property <bool> busy;
     in property <float> progress;
     in property <string> phase;
@@ -144,11 +151,13 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 spacing: 12px;
                 Text {
-                    text: "USB Disk Checker";
+                    text: root.app-title;
                     font-size: 22px;
                     font-weight: 700;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
+                    accessible-role: text;
+                    accessible-label: root.app-title;
                 }
                 Button {
                     text: "Refresh";
@@ -351,24 +360,69 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Log - scrollable history of every step, command, output, and return code.
+        // Log - ALWAYS high-contrast and on-screen.
+        //
+        // Past failures (all real):
+        // 1) Near-white text (#f5f5f5) on a light-theme GroupBox = invisible.
+        // 2) wrap:word-wrap + width from parent.visible-width (often 0) = 0px rows.
+        //
+        // This panel forces a light background + dark ink, fixed row heights, and
+        // a ScrollView so the history is always legible and scrollable.
         GroupBox {
             title: "Log";
             vertical-stretch: 1;
-            min-height: 260px;
-            ScrollView {
-                width: 100%;
-                height: 100%;
-                viewport-width: self.visible-width;
-                Text {
-                    width: parent.visible-width - 16px;
-                    text: root.log-text == ""
-                        ? "Operation history will appear here.\nEach step logs its name, the exact command, tool output, and the return code."
-                        : root.log-text;
-                    font-family: "monospace";
-                    font-size: 12px;
-                    color: #f5f5f5;
-                    wrap: word-wrap;
+            min-height: 280px;
+            log-frame := Rectangle {
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #333333;
+                border-radius: 4px;
+                clip: true;
+                min-height: 240px;
+                vertical-stretch: 1;
+
+                log-scroll := ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    viewport-width: self.visible-width;
+
+                    log-list := VerticalLayout {
+                        padding: 8px;
+                        spacing: 2px;
+                        alignment: start;
+                        width: 100%;
+
+                        if root.log-entries.length == 0: Text {
+                            height: 48px;
+                            width: 100%;
+                            text: "Operation history will appear here.\nEach step logs its name, the exact command, tool output, and the return code.";
+                            font-family: "monospace";
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: #222222;
+                            wrap: word-wrap;
+                            accessible-role: text;
+                            accessible-label: "log-placeholder";
+                        }
+
+                        for entry[idx] in root.log-entries: Text {
+                            // Fixed height - never derive from wrap.
+                            height: 20px;
+                            width: parent.width;
+                            text: entry.text;
+                            font-family: "monospace";
+                            font-size: 13px;
+                            font-weight: 600;
+                            overflow: elide;
+                            // Dark ink on the forced white panel - readable on any theme.
+                            color: entry.level == 2 ? #b71c1c
+                                 : entry.level == 1 ? #e65100
+                                 : entry.level == 3 ? #1b5e20
+                                 : #111111;
+                            accessible-role: list-item;
+                            accessible-label: entry.text;
+                        }
+                    }
                 }
             }
         }

@@ -31,6 +31,10 @@ Progress:
 - Look for untested pure functions (parsers, formatters, classification) and add
   focused unit tests in a `#[cfg(test)] mod tests` in the same file. Keep tests
   deterministic and free of real device I/O.
+- The UI Log regression
+  (`ui_tests::ui_log_panel_shows_entries_on_screen_and_is_scrollable`) must pass:
+  it proves Log rows have non-zero height and that content exceeds the viewport
+  (scrollable). Do not disable or ignore it.
 
 ## 2. Lint
 - `cargo fmt` (apply) and confirm `cargo fmt --check` is clean.

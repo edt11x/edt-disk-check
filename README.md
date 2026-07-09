@@ -130,11 +130,15 @@ cargo build --release
 Or run directly during development:
 
 ```bash
+cargo run            # debug build
 cargo run --release
 ```
 
-The release profile enables LTO and strips symbols, producing one portable
-executable you can copy and run on any matching Linux desktop.
+The window title and heading show **USB Disk Checker \<version\>** (from
+`Cargo.toml`; bump the minor when adding features). The Log opens with a startup
+line that includes the version and UTC build date. The release profile enables
+LTO and strips symbols, producing one portable executable you can copy and run
+on any matching Linux desktop.
 
 ## Failure diagnostics
 
@@ -199,14 +203,18 @@ parsing, filesystem-label sanitization, partition-path construction, `f3read`
 data-loss detection, tool-failure concise-reason distillation (including the
 last-line fallback), kernel-log diagnostic filtering, mountpoint parsing,
 filesystem enumeration, file-tree walking, read-error (media vs. non-media)
-classification, `f3probe` failure classification, and throughput
-metering/formatting plus f3 rate parsing.
+classification, `f3probe` failure classification, throughput metering/formatting
+plus f3 rate parsing, version/build-date identity, and a UI unit-test array
+(`ui_tests`) for the versioned title, startup Log line, primary controls, and
+Log-panel visibility/scrollability.
 
 ## Project layout
 
 ```
 src/
   main.rs         Slint event loop + UI wiring
+  version.rs      semver + build date helpers
+  ui_tests.rs     UI unit/regression tests (test-only)
   model.rs        UI-independent shared types
   lsblk.rs        device enumeration + safety classification
   privileged.rs   pkexec streaming command runner

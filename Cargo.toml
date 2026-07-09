@@ -1,6 +1,6 @@
 [package]
 name = "edt-disk-check"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Graphical USB disk checker and rebuilder for Linux"
 license = "MIT"
@@ -15,6 +15,10 @@ thiserror = "2"
 
 [build-dependencies]
 slint-build = "1.17"
+
+[dev-dependencies]
+# Exact-pin required: this crate does not follow semver and must match Slint.
+i-slint-backend-testing = "=1.17.0"
 
 # Produce a single, self-contained release executable. The Slint UI is compiled
 # into the binary at build time, so the only runtime deps are system libraries

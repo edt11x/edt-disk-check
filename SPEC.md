@@ -220,10 +220,15 @@ into the Log (not only into the progress/status caption). When `Finished` is
 drained, the UI also mirrors `Result: <summary>` into the Log. Warn-level and
 "System disk…" block-reason text use a darker orange (`#ef6c00`).
 
-**Log UI:** a single monospace `ScrollView` bound to `log-text` (accumulated
-plain text with `INFO`/`WARN`/`ERR`/`OK` prefixes). A `ListView` of wrapped
-items previously collapsed to zero height and looked empty even when entries
-were pushed; the scrollable text buffer does not.
+**Log UI:** a `ListView` bound to `log-entries` (`LogEntry { text, level }`).
+Each row has a **fixed height (18px)** and uses `overflow: elide` — never
+`wrap: word-wrap` with a width derived from `parent.visible-width` (that
+combination collapses rows to 0px and makes the Log look empty). The ListView
+`min-height` is 200px so a typical operation history is scrollable.
+Regression / UI suite: `ui_tests::*` (title/version, startup Log, controls,
+Log panel on-screen/scrollable) — notably
+`ui_tests::ui_log_panel_shows_entries_on_screen_and_is_scrollable`
+(runs on every `cargo test`).
 
 Additionally, when a privileged tool step itself fails, a concise one-line
 reason is folded into the operation summary. The reason is chosen as (1) a line
@@ -248,7 +253,9 @@ points at the reproducible `$` command above.
 
 Single window (`AppWindow`, defined in `ui/app.slint`).
 
-- **Header:** title, "Refresh" button, a prominent `GranularProgress` bar
+- **Header:** title (`app-title`, e.g. `USB Disk Checker 0.2.0` — semver from
+  `Cargo.toml`, bumped when adding features; also drives the window chrome via
+  `title: root.app-title`), "Refresh" button, a prominent `GranularProgress` bar
   (fraction + caption `"<phase> - <detail>"`, e.g. block or file counts), and a
   live throughput label below it (`rate`, e.g. `Read 28.4 MB/s`).
 - **Left panel:** device list. Each `DeviceRow` shows path, name, size, model,
@@ -268,8 +275,11 @@ Single window (`AppWindow`, defined in `ui/app.slint`).
     `running-op` property (0 none, 1 scan, 2 rebuild).
   - "Operation" group: current phase/summary text + "Cancel" button (enabled
     while busy).
-- **Log:** scrollable monospace history (`log-text`) of every step, command,
-  tool output, and return code for the current/last operation.
+- **Log:** scrollable high-contrast panel (`log-frame` + `ScrollView`, fixed
+  20px rows; never variable-height wrapped text). On startup the first line is
+  `Application started — USB Disk Checker <version> (built <YYYY-MM-DD>)`
+  (`version::startup_log_message`, build date stamped by `build.rs`). Then every
+  step, command, tool output, and return code for the current/last operation.
 - **Confirmation overlay (3 steps):** step 1 data-loss acknowledgement
   (`ack-data`), step 2 device acknowledgement (`ack-device`), step 3 final
   confirm → fires `rebuild(index, fat32, label, surface, full_patterns)`. A
@@ -277,9 +287,9 @@ Single window (`AppWindow`, defined in `ui/app.slint`).
 
 Callbacks (Rust ↔ Slint): `refresh()`, `scan(int index)`,
 `rebuild(int index, bool fat32, string label, bool surface, bool full_patterns)`,
-`cancel-op()`. Key properties: `busy`, `running-op`, `progress`, `phase`,
+`cancel-op()`. Key properties: `app-title`, `busy`, `running-op`, `progress`, `phase`,
 `progress-caption`, `rate`, `status-summary`, `selected-index`, `devices`,
-`log-text`, `fs-index`, `rebuild-label`, `surface-test`, `surface-full`,
+`log-entries`, `fs-index`, `rebuild-label`, `surface-test`, `surface-full`,
 `confirm-visible`, `confirm-step`, `ack-data`, `ack-device`.
 
 ---
@@ -312,7 +322,8 @@ formatting, and f3 rate parsing) · `ops/fileread.rs` (scan pass 2) ·
 `ops/scan.rs` (two-pass scan) · `ops/rebuild.rs` (destructive pipeline + fsck +
 f3probe/surface-test failure verdicts + bad-block listing). Every external tool
 runs through `OpContext::run_command` (step + `$` command + output + return
-code). UI in `ui/app.slint` (Log is a scrollable `log-text` pane).
+code). UI in `ui/app.slint` (Log is a fixed-row-height scrollable ListView;
+regression test `ui_tests::ui_log_panel_shows_entries_on_screen_and_is_scrollable`).
 
 ---
 
@@ -340,14 +351,15 @@ code). UI in `ui/app.slint` (Log is a scrollable `log-text` pane).
   the same file; tests must be deterministic and free of real device I/O.
 - The safety invariant (S1/S2) is asserted against the host's real block devices
   in `lsblk.rs` tests: no system/non-USB disk is ever eligible.
-- Current suite: **36 tests** covering safety, lsblk JSON parsing, badblocks
+- Current suite: **37 tests** covering safety, lsblk JSON parsing, badblocks
   parsing/progress and error-breakdown parsing, filesystem-label sanitization,
   partition-path building, f3read loss detection, tool-failure concise-reason
   distillation (incl. last-line fallback), f3probe failure classification,
   throughput metering/formatting and f3 rate parsing, filesystem enumeration,
   file-tree walking, read-error classification, mountpoint parsing, scan preview,
-  diagnostics filtering + recent-context, pkexec exit-code hints, and output
-  sanitization.
+  diagnostics filtering + recent-context, pkexec exit-code hints, output
+  sanitization, and the Log-panel UI regression (visible fixed-height rows +
+  scrollable content).
 - Quality gates (all must pass): `cargo test`, `cargo fmt --check`,
   `cargo clippy --all-targets` (warning-free), `shellcheck install.sh
   packaging/*.sh`.

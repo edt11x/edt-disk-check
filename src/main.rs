@@ -5,6 +5,7 @@ mod lsblk;
 mod model;
 mod ops;
 mod privileged;
+mod version;
 mod worker;
 
 use std::cell::RefCell;
@@ -12,19 +13,20 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use slint::{ModelRc, SharedString, TimerMode, VecModel};
+use slint::{Model, ModelRc, SharedString, TimerMode, VecModel};
 
 use model::{Device, FsKind, LogLevel, OpKind, RebuildOptions, Update};
 
 slint::include_modules!();
+
+#[cfg(test)]
+mod ui_tests;
 
 /// Shared application state accessed by callbacks and the polling timer.
 struct AppState {
     devices: Vec<Device>,
     running: Option<worker::RunningOp>,
     rx: Option<Receiver<Update>>,
-    /// Accumulated Log panel text for the current (or last) operation.
-    log_text: String,
 }
 
 impl AppState {
@@ -33,7 +35,6 @@ impl AppState {
             devices: Vec::new(),
             running: None,
             rx: None,
-            log_text: String::new(),
         }
     }
 }
@@ -42,7 +43,15 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     let state = Rc::new(RefCell::new(AppState::new()));
 
-    ui.set_log_text("".into());
+    // Title bar + in-window heading include the semver (bumped with features).
+    // `ui/app.slint` binds `title: root.app-title`, so the window chrome follows.
+    ui.set_app_title(version::window_title().into());
+
+    let log_model: Rc<VecModel<LogEntry>> = Rc::new(VecModel::default());
+    ui.set_log_entries(ModelRc::from(log_model.clone()));
+
+    // Announce start + version + build date as the first Log line (and stderr).
+    push_startup_log(&log_model);
 
     // Initial enumeration.
     refresh_devices(&ui, &state);
@@ -62,9 +71,10 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ui_weak = ui.as_weak();
         let state = state.clone();
+        let log_model = log_model.clone();
         ui.on_scan(move |index| {
             let Some(ui) = ui_weak.upgrade() else { return };
-            start_operation(&ui, &state, index, OpKind::Scan);
+            start_operation(&ui, &state, &log_model, index, OpKind::Scan);
         });
     }
 
@@ -72,6 +82,7 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ui_weak = ui.as_weak();
         let state = state.clone();
+        let log_model = log_model.clone();
         ui.on_rebuild(move |index, fat32, label, surface, full_patterns| {
             let Some(ui) = ui_weak.upgrade() else { return };
             let opts = RebuildOptions {
@@ -80,7 +91,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 surface_test: surface,
                 surface_full_patterns: full_patterns,
             };
-            start_operation(&ui, &state, index, OpKind::Rebuild(opts));
+            start_operation(&ui, &state, &log_model, index, OpKind::Rebuild(opts));
         });
     }
 
@@ -99,13 +110,24 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ui_weak = ui.as_weak();
         let state = state.clone();
+        let log_model = log_model.clone();
         timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            drain_updates(&ui, &state);
+            drain_updates(&ui, &state, &log_model);
         });
     }
 
     ui.run()
+}
+
+/// First Log line: application started, version, and build date.
+fn push_startup_log(log_model: &Rc<VecModel<LogEntry>>) {
+    let msg = version::startup_log_message();
+    eprintln!("[edt-disk-check] INFO {msg}");
+    log_model.push(LogEntry {
+        text: SharedString::from(msg),
+        level: 0,
+    });
 }
 
 /// Re-enumerate disks and rebuild the UI device model.
@@ -113,12 +135,16 @@ fn refresh_devices(ui: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let devices = match lsblk::enumerate() {
         Ok(d) => d,
         Err(e) => {
-            append_log(
-                ui,
-                state,
-                LogLevel::Error,
-                format!("Failed to enumerate disks: {e}"),
-            );
+            if let Some(model) = ui
+                .get_log_entries()
+                .as_any()
+                .downcast_ref::<VecModel<LogEntry>>()
+            {
+                model.push(LogEntry {
+                    text: format!("Failed to enumerate disks: {e}").into(),
+                    level: 2,
+                });
+            }
             Vec::new()
         }
     };
@@ -146,7 +172,13 @@ fn to_row(d: &Device) -> DeviceRow {
 }
 
 /// Kick off an operation on the worker thread and mark the UI busy.
-fn start_operation(ui: &AppWindow, state: &Rc<RefCell<AppState>>, index: i32, op: OpKind) {
+fn start_operation(
+    ui: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    log_model: &Rc<VecModel<LogEntry>>,
+    index: i32,
+    op: OpKind,
+) {
     let device = {
         let st = state.borrow();
         if index < 0 || index as usize >= st.devices.len() {
@@ -175,11 +207,15 @@ fn start_operation(ui: &AppWindow, state: &Rc<RefCell<AppState>>, index: i32, op
         OpKind::Rebuild(_) => 2,
     };
 
-    {
-        let mut st = state.borrow_mut();
-        st.log_text.clear();
-    }
-    ui.set_log_text("".into());
+    log_model.set_vec(Vec::new());
+    // Keep a breadcrumb so the Log is never blank at the start of an op.
+    log_model.push(LogEntry {
+        text: SharedString::from(format!(
+            "--- Operation starting (USB Disk Checker {}) ---",
+            version::VERSION
+        )),
+        level: 0,
+    });
     ui.set_busy(true);
     ui.set_running_op(running_op);
     ui.set_progress(0.0);
@@ -197,7 +233,11 @@ fn start_operation(ui: &AppWindow, state: &Rc<RefCell<AppState>>, index: i32, op
 }
 
 /// Drain any pending updates from the worker and reflect them in the UI.
-fn drain_updates(ui: &AppWindow, state: &Rc<RefCell<AppState>>) {
+fn drain_updates(
+    ui: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    log_model: &Rc<VecModel<LogEntry>>,
+) {
     // Collect updates without holding the borrow across UI mutations.
     let mut batch: Vec<Update> = Vec::new();
     let mut finished = false;
@@ -230,47 +270,48 @@ fn drain_updates(ui: &AppWindow, state: &Rc<RefCell<AppState>>) {
     }
 
     let mut summary: Option<String> = None;
-    {
-        let mut st = state.borrow_mut();
-        for update in batch {
-            match update {
-                Update::Log(line) => {
-                    append_log_line(&mut st.log_text, line.level, &line.text);
-                }
-                Update::Progress {
-                    fraction,
-                    phase,
-                    detail,
-                    rate,
-                } => {
-                    ui.set_progress(fraction);
-                    ui.set_phase(phase.clone().into());
-                    let caption = if detail.is_empty() {
-                        phase
-                    } else {
-                        format!("{phase} - {detail}")
-                    };
-                    ui.set_progress_caption(caption.into());
-                    if !rate.is_empty() {
-                        ui.set_rate(rate.into());
-                    }
-                }
-                Update::Finished(outcome) => {
-                    let level = if outcome.success {
-                        LogLevel::Success
-                    } else {
-                        LogLevel::Error
-                    };
-                    append_log_line(
-                        &mut st.log_text,
-                        level,
-                        &format!("Result: {}", outcome.summary),
-                    );
-                    summary = Some(outcome.summary);
+    for update in batch {
+        match update {
+            Update::Log(line) => {
+                // Mirror to stderr so a blank on-screen Log is still diagnosable
+                // from the terminal that launched `cargo run`.
+                eprintln!("[edt-disk-check] UI-LOG {}", line.text);
+                log_model.push(LogEntry {
+                    text: SharedString::from(line.text),
+                    level: level_to_int(line.level),
+                });
+            }
+            Update::Progress {
+                fraction,
+                phase,
+                detail,
+                rate,
+            } => {
+                ui.set_progress(fraction);
+                ui.set_phase(phase.clone().into());
+                let caption = if detail.is_empty() {
+                    phase
+                } else {
+                    format!("{phase} - {detail}")
+                };
+                ui.set_progress_caption(caption.into());
+                if !rate.is_empty() {
+                    ui.set_rate(rate.into());
                 }
             }
+            Update::Finished(outcome) => {
+                let level = if outcome.success {
+                    LogLevel::Success
+                } else {
+                    LogLevel::Error
+                };
+                log_model.push(LogEntry {
+                    text: SharedString::from(format!("Result: {}", outcome.summary)),
+                    level: level_to_int(level),
+                });
+                summary = Some(outcome.summary);
+            }
         }
-        ui.set_log_text(SharedString::from(st.log_text.clone()));
     }
 
     if finished {
@@ -290,27 +331,11 @@ fn drain_updates(ui: &AppWindow, state: &Rc<RefCell<AppState>>) {
     }
 }
 
-fn append_log(
-    ui: &AppWindow,
-    state: &Rc<RefCell<AppState>>,
-    level: LogLevel,
-    text: impl AsRef<str>,
-) {
-    let mut st = state.borrow_mut();
-    append_log_line(&mut st.log_text, level, text.as_ref());
-    ui.set_log_text(SharedString::from(st.log_text.clone()));
-}
-
-fn append_log_line(buf: &mut String, level: LogLevel, text: &str) {
-    let prefix = match level {
-        LogLevel::Info => "     ",
-        LogLevel::Warn => "WARN ",
-        LogLevel::Error => "ERR  ",
-        LogLevel::Success => "OK   ",
-    };
-    if !buf.is_empty() {
-        buf.push('\n');
+fn level_to_int(level: LogLevel) -> i32 {
+    match level {
+        LogLevel::Info => 0,
+        LogLevel::Warn => 1,
+        LogLevel::Error => 2,
+        LogLevel::Success => 3,
     }
-    buf.push_str(prefix);
-    buf.push_str(text);
 }

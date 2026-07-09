@@ -28,7 +28,13 @@ Ordered roughly by value. See `PLAN.md` for context.
       targeted guidance.
 - [ ] Confirm the Log scroll pane shows every step (`--- Step: ---`), `$` command,
       tool output, and `← tool: OK/FAILED (exit N)` live during a real rebuild,
-      and that failures also show `FAILED:` / `Result:` lines.
+      and that failures also show `FAILED:` / `Result:` lines. Also confirm the
+      startup line (`Application started — … (built YYYY-MM-DD)`) and versioned
+      title bar (`USB Disk Checker <semver>`) on a real desktop session.
+      *(Automated: `ui_tests::*` covers title/startup Log/controls; Log geometry
+      via `ui_log_panel_shows_entries_on_screen_and_is_scrollable` on every
+      `cargo test`.)*
+- [x] Healthy empty USB stick: read-only scan completed (0 bad blocks, empty fs).
 - [ ] Confirm a rebuild with the desktop auto-mounting the stick between steps
       still unmounts before each write (no more "is mounted" surface-test abort
       from a stale one-shot unmount).

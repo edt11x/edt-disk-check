@@ -34,24 +34,37 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
   wipefs, parted, mkfs, fsck), because desktops remount USB sticks between steps.
 - Centralized command trail: `OpContext::run_command` is the only way ops invoke
   external tools; it always logs step name, `$` command, output, and return code
-  into a scrollable `log-text` pane (replaced a fragile ListView that looked
-  empty). `fail()` / `Finished` also write `FAILED:` / `Result:` into the Log.
+  into a high-contrast scrollable Log (`log-frame` + fixed 20px rows; variable-
+  height wrapped Text previously collapsed to 0px / near-white ink was invisible
+  on light themes; guarded by
+  `ui_tests::ui_log_panel_shows_entries_on_screen_and_is_scrollable`). `fail()` /
+  `Finished` also write `FAILED:` / `Result:` into the Log. Every `log()` also
+  mirrors to stderr (`[edt-disk-check] …`) for terminal diagnosis.
   Surface-test and f3probe failures still get targeted verdicts and next steps;
   kernel-log diagnostics print the manual `journalctl`/`dmesg` command.
+- Version identity (0.2.0): `src/version.rs` + `build.rs` stamp `EDT_BUILD_DATE`;
+  window/header title is `USB Disk Checker <semver>` via `app-title`; first Log
+  line announces start + version + build date. Bump Cargo.toml minor when adding
+  user-visible features.
+- UI unit-test suite in `src/ui_tests.rs` (title, startup Log, primary controls,
+  Log geometry/scroll/levels) using `i-slint-backend-testing`.
 - Warn/block-reason UI text darkened to `#ef6c00`.
 - Shared udisks mount/unmount helper (`ops/mount.rs`), reused by scan + rebuild.
 - Single self-contained release binary (LTO + strip).
 - Installers: `packaging/build-deb.sh`, `install.sh`, `packaging/make-dist.sh`.
 - Shared `badblocks` parsing extracted to `ops/badblocks.rs`; throughput metering
   in `ops/rate.rs`.
-- 36 unit tests (safety invariant, JSON parsing, badblocks parsing +
+- 54 unit/UI tests (safety invariant, JSON parsing, badblocks parsing +
   error-breakdown, label sanitization, partition paths, f3read loss detection,
   tool-failure concise reason incl. last-line fallback, f3probe failure
   classification, rate metering/formatting + f3 rate parsing, diagnostics
   filtering, mountpoint parsing, filesystem enumeration, file walking,
-  read-error class).
+  read-error class, version/build-date identity, UI title/startup Log,
+  Log-panel visibility/scrollability, and primary control labels).
 - Reusable Cursor workflows: `build-and-install-workflow`, `commit-workflow`
   (skills under `.cursor/skills/` + commands under `.cursor/commands/`).
+- Real USB stick exercised: read-only scan of an empty exFAT stick completed
+  cleanly (0 bad blocks, 0 files).
 
 ## Key decisions
 
@@ -83,8 +96,8 @@ rebuilds a drive as exFAT/FAT32. Installers (.deb + portable tarball) build.
 - Mid-operation cancel of a root `pkexec` child is best-effort only.
 - Reading kernel logs generally needs root, so diagnostics trigger a `pkexec`
   prompt on failure.
-- Operations have not been exercised end-to-end against a real failing/fake USB
-  stick in this environment (no removable device attached).
+- A healthy empty USB stick has been scanned end-to-end; rebuild and known-bad/
+  fake-drive paths still need hardware validation.
 - `.deb` `Maintainer` field is a placeholder.
 
 ## Next steps

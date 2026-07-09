@@ -26,7 +26,9 @@ main.rs  --- spawns --->  worker thread (worker.rs)
 
 | Module | Responsibility |
 |--------|----------------|
-| `main.rs` | Slint event loop; wires UI callbacks to the worker; drains `Update`s on a 100 ms timer and reflects them into UI properties/models. |
+| `main.rs` | Slint event loop; wires UI callbacks to the worker; drains `Update`s on a 100 ms timer and reflects them into UI properties/models; sets `app-title` and pushes the startup Log line. |
+| `version.rs` | Semver (`CARGO_PKG_VERSION`) + build date (`EDT_BUILD_DATE`); `window_title()` / `startup_log_message()`. |
+| `ui_tests.rs` | UI unit/regression tests (title, startup Log, controls, Log panel geometry) via `i-slint-backend-testing` (test-only). |
 | `model.rs` | UI-independent types: `Device`, `SafetyClass`, `OpKind`, `RebuildOptions`, `Update`, `LogLine`, `OpOutcome`. |
 | `lsblk.rs` | `lsblk --json` enumeration; resolves system disks via `findmnt` + `lsblk -s`; computes `is_usb` / `is_system` / `is_mounted`. |
 | `privileged.rs` | Runs external commands (optionally via `pkexec`), streaming `\r`/`\n`-delimited output chunks; best-effort cancel. |
@@ -74,11 +76,18 @@ main.rs  --- spawns --->  worker thread (worker.rs)
   and fsck. A one-shot unmount from the device-list snapshot is not enough -
   desktops remount USB sticks between steps, which is what produced
   "Surface test failed: /dev/sdX is mounted".
+- **Version in the chrome:** `Cargo.toml` semver is the source of truth (bump
+  minor when adding features). `build.rs` stamps `EDT_BUILD_DATE` (UTC). The
+  window title and in-window heading are `USB Disk Checker <version>` via the
+  `app-title` property; the first Log line announces start + version + build date.
 - **Failures are self-explanatory:** every external tool runs only through
   `OpContext::run_command`, which always logs step name, exact `$` command,
-  tool output, and return code (OK or FAILED) into a scrollable `log-text`
-  pane (a `ListView` of wrapped items previously collapsed and looked empty).
-  `fail()` also writes `FAILED: <summary>`; `Finished` mirrors `Result:`.
+  tool output, and return code (OK or FAILED) into a high-contrast scrollable
+  Log (`log-frame`, fixed 20px rows; variable-height wrapped Text previously
+  collapsed / near-white ink was invisible on light themes; regression:
+  `ui_tests::ui_log_panel_shows_entries_on_screen_and_is_scrollable`).
+  `log()` also mirrors to stderr. `fail()` also writes `FAILED: <summary>`;
+  `Finished` mirrors `Result:`.
   `concise_reason` prefers an error-marker line, then the tool's last non-empty
   line, then the exit code. The surface test lists each bad block as a byte
   offset + 512-byte sector range with the read/write/comparison breakdown, and
