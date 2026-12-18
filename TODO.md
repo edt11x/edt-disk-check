@@ -61,6 +61,8 @@ Ordered roughly by value. See `PLAN.md` for context.
 - [ ] Desktop icon asset instead of the themed `drive-removable-media-usb` name.
 
 ## Packaging / release
+- [x] Top-level `build.sh` installs missing build, runtime, and packaging
+      packages (apt on Debian/Ubuntu, dnf on Fedora) and runs `make-dist.sh`.
 - [x] `make-dist.sh` writes a git bundle (`dist/edt-disk-check-<ver>.bundle`)
       alongside the `.deb` and portable tarball.
 - [ ] Set a real `Maintainer` in `packaging/build-deb.sh`.

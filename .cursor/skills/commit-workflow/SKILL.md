@@ -33,8 +33,9 @@ Progress:
 - Run `git status` and `git diff --stat`. Understand what changed and why.
 
 ## 2. CLI help
-- If an executable script changed (`install.sh`, `packaging/*.sh`), verify its
-  `--help`/usage text and header comments still match its behavior; update them.
+- If an executable script changed (`install.sh`, `packaging/*.sh`, `build.sh`),
+  verify its `--help`/`--version` text and header comments still match its
+  behavior; update them. `build.sh --version` must match `Cargo.toml`.
 - The GUI binary has no CLI flags; nothing to update there.
 
 ## 3. .gitignore

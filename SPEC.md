@@ -29,7 +29,8 @@ and shells out to native Linux tools, escalating per-operation via `pkexec`.
 
 - **OS:** Linux (developed/tested on Debian 12, kernel 6.1). exFAT needs kernel
   ≥ 5.4.
-- **Toolchain:** Rust edition 2021, Cargo.
+- **Toolchain:** Rust edition 2021, Cargo, **rustc >= 1.92** (Slint 1.17 MSRV).
+  `./build.sh` installs rustup stable when the compiler is missing or older.
 - **Runtime:** a running polkit agent (for graphical `pkexec` prompts) and these
   tools installed (often under `/usr/sbin` on Debian/Ubuntu): `lsblk`, `findmnt`,
   `umount`, `udisksctl`, `wipefs`, `parted`, `badblocks`, `f3probe`, `f3write`,
@@ -373,7 +374,19 @@ regression test `ui_tests::ui_log_panel_shows_entries_on_screen_and_is_scrollabl
 
 ## 8. Packaging & distribution
 
-- `packaging/make-dist.sh` → release build + `dist/` artifacts:
+- `./build.sh` is the top-level release entry point (`-h`/`--help`,
+  `-V`/`--version` print the `Cargo.toml` version). It detects the distro from
+  `/etc/os-release` (`ID`, `ID_LIKE`):
+  - Debian/Ubuntu-like: `dpkg-query` for installed status; `apt-get update &&
+    apt-get install -y` for missing build (toolchain, pkg-config, Slint/winit
+    headers), runtime (the tools in §2, plus fonts), and packaging
+    (`dpkg-dev`, git, tar, gzip) packages. `sudo` when not root.
+  - Fedora-like with `dnf`: `rpm -q`, then `dnf install -y` for the matching
+    packages. The `.deb` is produced only when `dpkg-deb` is already present.
+  - Other distros: print the dependency list and continue only if the required
+    tools and pkg-config modules are already installed.
+- `packaging/make-dist.sh` (invoked by `build.sh`) → release build + `dist/`
+  artifacts:
   - `edt-disk-check_<ver>_<arch>.deb` (via `packaging/build-deb.sh`): library
     deps auto-derived from the binary (`ldd` + `dpkg -S`, paths canonicalized)
     plus the tool packages (exfatprogs, dosfstools, ntfs-3g, f3, parted, udisks2, pkexec,
@@ -412,7 +425,7 @@ regression test `ui_tests::ui_log_panel_shows_entries_on_screen_and_is_scrollabl
   Log-panel visibility/scrollability).
 - Quality gates (all must pass): `cargo test`, `cargo fmt --check`,
   `cargo clippy --all-targets` (warning-free), `shellcheck install.sh
-  packaging/*.sh`.
+  packaging/*.sh build.sh tests/build_sh_cli.sh`, and `tests/build_sh_cli.sh`.
 
 ---
 

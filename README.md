@@ -114,7 +114,8 @@ pkexec.
 
 ## Requirements
 
-- Rust (edition 2021) and Cargo.
+- Rust edition 2021 and Cargo, **rustc >= 1.92** (Slint 1.17's minimum). Distro
+  packages are often older; `./build.sh` installs stable with rustup when needed.
 - A polkit agent (for the graphical `pkexec` prompts).
 - Native tools on `PATH` (or under `/usr/sbin`): `lsblk`, `findmnt`, `umount`,
   `udisksctl`, `wipefs`, `parted`, `badblocks`, `f3probe`, `f3write`, `f3read`,
@@ -129,9 +130,19 @@ sudo apt install e2fsprogs exfatprogs dosfstools ntfs-3g f3 util-linux parted ud
 
 ## Build & run
 
-Build a single self-contained release executable (the Slint UI is compiled into
-the binary; the only runtime dependencies are system libraries and the native
-tools listed above):
+`./build.sh` is the release entry point. It detects Debian/Ubuntu (apt) or
+Fedora (dnf), installs only the missing build, runtime, and packaging packages,
+ensures rustc >= 1.92, then runs `packaging/make-dist.sh`:
+
+```bash
+./build.sh            # also: ./build.sh --help, ./build.sh --version
+```
+
+That writes `dist/` (`.deb` when `dpkg-deb` is available, portable tarball, and
+git bundle). On an unrecognized distro it prints the dependency list and
+continues only when those tools are already installed.
+
+A manual release build, without the dependency installer:
 
 ```bash
 cargo build --release
@@ -206,8 +217,10 @@ above then runs.
 cargo test
 ```
 
-The suite covers the core safety invariant (no system/non-USB disk is ever
-rebuild-eligible, while every disk is scannable, checked against the host's real
+`tests/build_sh_cli.sh` checks `build.sh` `--help` / `--version` and distro
+detection without installing packages. The Rust suite covers the core safety
+invariant (no system/non-USB disk is ever rebuild-eligible, while every disk is
+scannable, checked against the host's real
 block devices), lsblk JSON
 parsing, `badblocks` output parsing/progress tracking and error-breakdown
 parsing, filesystem-label sanitization, partition-path construction, `f3read`
@@ -222,6 +235,8 @@ Log-panel visibility/scrollability.
 ## Project layout
 
 ```
+build.sh              dependency install + release/packaging entry point
+tests/build_sh_cli.sh CLI, version, and distro-detection checks
 src/
   main.rs         Slint event loop + UI wiring
   version.rs      semver + build date helpers

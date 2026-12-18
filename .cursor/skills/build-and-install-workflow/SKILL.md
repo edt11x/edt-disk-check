@@ -51,6 +51,9 @@ Progress:
 - Re-run `cargo test` to confirm the clean build still passes.
 
 ## 5. Build installer (+ git bundle)
+- `./build.sh` installs distro dependencies and Rust >= 1.92 if needed, then
+  runs `packaging/make-dist.sh`. Use it on a fresh machine; the steps below
+  still call `make-dist.sh` directly when dependencies are already present.
 - `packaging/make-dist.sh` builds the release binary and produces:
   - `dist/edt-disk-check_<ver>_<arch>.deb`
   - `dist/edt-disk-check-<ver>-linux-<arch>.tar.gz` (portable)

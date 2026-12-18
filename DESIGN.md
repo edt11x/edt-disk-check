@@ -137,6 +137,9 @@ best-effort.
 
 ## Packaging
 
-`packaging/make-dist.sh` builds the release binary and produces a `.deb`
-(dependencies auto-derived from the binary via `ldd` + `dpkg -S`, plus the tool
-packages) and a portable tarball bundling `install.sh`. See `README.md`.
+`./build.sh` installs distro build, runtime, and packaging dependencies (apt on
+Debian/Ubuntu, dnf on Fedora; Rust >= 1.92 via rustup when the system compiler
+is older than Slint 1.17) and then runs `packaging/make-dist.sh`. That script
+builds the release binary and produces a `.deb` (dependencies auto-derived from
+the binary via `ldd` + `dpkg -S`, plus the tool packages) and a portable
+tarball bundling `install.sh`. See `README.md`.

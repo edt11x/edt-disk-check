@@ -44,10 +44,14 @@ rebuilds a drive as exFAT/FAT32/NTFS. Installers (.deb + portable tarball) build
   mirrors to stderr (`[edt-disk-check] …`) for terminal diagnosis.
   Surface-test and f3probe failures still get targeted verdicts and next steps;
   kernel-log diagnostics print the manual `journalctl`/`dmesg` command.
-- Version identity (0.3.2): `src/version.rs` + `build.rs` stamp `EDT_BUILD_DATE`;
-  window/header title is `USB Disk Checker <semver>` via `app-title`; first Log
-  line announces start + version + build date. Bump Cargo.toml minor/patch when
-  adding user-visible features.
+- Version identity (0.3.3): `src/version.rs` + `build.rs` stamp `EDT_BUILD_DATE`;
+  window/header title is `USB Disk Checker <semver>` via `app-title` (sourced
+  from `CARGO_PKG_VERSION`, so a Cargo.toml bump updates the title bar); first
+  Log line announces start + version + build date. Bump Cargo.toml minor/patch
+  when adding user-visible features. `build.sh --version` reads the same field.
+- `./build.sh` prepares a release: distro package check/install (apt or dnf),
+  Rust >= 1.92 (Slint 1.17 MSRV) via rustup when needed, then
+  `packaging/make-dist.sh`. CLI checks live in `tests/build_sh_cli.sh`.
 - NTFS rebuild target (`FsKind::Ntfs`): ComboBox exFAT/FAT32/NTFS; `mkfs.ntfs`
   / `ntfsfix`; packaging depends on `ntfs-3g`.
 - Post-format mountability: Windows-friendly MBR type via parted fs-type,
